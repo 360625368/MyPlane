@@ -19,6 +19,7 @@ from plane.utils.wiki_access import (
     can_create_child,
     can_view,
     resolve_access,
+    navigation_ancestor_ids,
 )
 
 ADMIN_ROLE = 20
@@ -150,7 +151,13 @@ def _visible_node(workspace, user, node_id):
     explicit = _explicit_map(workspace)
     access = effective_access(node, user.id, nodes_by_id, explicit)
     if not can_view(access):
-        return None, None, None, None
+        if node.node_type != WikiNode.FOLDER:
+            return None, None, None, None
+        accesses = {item.id: effective_access(item, user.id, nodes_by_id, explicit) for item in nodes_by_id.values()}
+        # Navigation visibility must never become an inherited grant.
+        if node.id not in navigation_ancestor_ids(nodes_by_id, accesses):
+            return None, None, None, None
+        access = VISIBLE
     return node, access, nodes_by_id, explicit
 
 
@@ -224,11 +231,22 @@ class WikiNodeEndpoint(BaseAPIView):
             explicit = _explicit_map(workspace)
             archived_only = request.query_params.get("archived") == "1"
             hidden = _archived_branch_ids(nodes_by_id)
+            eligible = {
+                node.id: node
+                for node in nodes_by_id.values()
+                if (node.archived_at is not None if archived_only else node.id not in hidden)
+            }
+            accesses = {
+                node.id: effective_access(node, request.user.id, nodes_by_id, explicit) for node in eligible.values()
+            }
+            ancestors = navigation_ancestor_ids(nodes_by_id, accesses)
             visible = []
             for node in nodes_by_id.values():
-                access = effective_access(node, request.user.id, nodes_by_id, explicit)
+                access = accesses.get(node.id, INVISIBLE)
                 if not can_view(access):
-                    continue
+                    if node.node_type != WikiNode.FOLDER or node.id not in ancestors:
+                        continue
+                    access = VISIBLE
                 if archived_only:
                     if node.archived_at is None:
                         continue
@@ -238,14 +256,15 @@ class WikiNodeEndpoint(BaseAPIView):
             visible.sort(key=lambda item: (item["sort_order"], item["name"]))
             return Response(visible, status=status.HTTP_200_OK)
 
-        node, access, _, _ = _visible_node(workspace, request.user, node_id)
+        node, access, nodes_by_id, explicit = _visible_node(workspace, request.user, node_id)
         if node is None:
             return _not_found()
         if node.node_type == WikiNode.FILE:
             _remember_visit(workspace, request.user, node)
         payload = _serialize_node(node, request.user, access)
-        payload["description_html"] = node.description_html
-        payload["description_json"] = node.description_json
+        if can_view(effective_access(node, request.user.id, nodes_by_id, explicit)):
+            payload["description_html"] = node.description_html
+            payload["description_json"] = node.description_json
         return Response(payload, status=status.HTTP_200_OK)
 
     def post(self, request, slug):
@@ -480,16 +499,10 @@ class WikiNodeAccessEndpoint(BaseAPIView):
         if member_id == node.owned_by_id or is_wiki_admin(workspace.id, member_id):
             return Response({"error": "fixed_access"}, status=status.HTTP_403_FORBIDDEN)
 
-        parent = nodes_by_id.get(node.parent_id)
-        parent_access = effective_access(parent, member_id, nodes_by_id, explicit) if parent else EDITABLE
         if access is None:
             WikiNodePermission.objects.filter(node=node, member_id=member_id).delete()
         elif access not in (INVISIBLE, VISIBLE, EDITABLE):
             return Response({"error": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
-        elif access == EDITABLE and parent_access != EDITABLE:
-            return Response({"error": "cannot_elevate"}, status=status.HTTP_400_BAD_REQUEST)
-        elif access == VISIBLE and parent_access == INVISIBLE:
-            return Response({"error": "cannot_elevate"}, status=status.HTTP_400_BAD_REQUEST)
         else:
             permission = WikiNodePermission.objects.filter(node=node, member_id=member_id).first()
             if permission is None:

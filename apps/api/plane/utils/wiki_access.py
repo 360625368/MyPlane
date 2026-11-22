@@ -8,9 +8,9 @@ The chain is ordered from the workspace root to the node itself. Each entry
 carries the explicit grant for that member, if one exists. The root is editable
 for every non-guest workspace member, but that access is not inherited. A node
 without an explicit grant stays invisible unless a nearer ancestor has one.
-A creator can always edit their own node. An invisible ancestor hides the rest
-of the branch, and a child grant cannot raise a member above the access they
-already have on the parent.
+A creator can always edit their own node. Each explicit child grant overrides
+inherited access, including an invisible parent. Ancestors displayed only for
+navigation do not change the access inherited by their other children.
 """
 
 INVISIBLE = "invisible"
@@ -24,21 +24,8 @@ def _is_creator(node):
     return node["owned_by_id"] is not None and str(node["owned_by_id"]) == str(node["user_id"])
 
 
-def _clamp(explicit, parent_access):
-    """Keep a grant from widening the access already held on the parent."""
-    if explicit == INVISIBLE or parent_access == INVISIBLE:
-        return INVISIBLE
-    if explicit == EDITABLE and parent_access != EDITABLE:
-        return parent_access
-    return explicit
-
-
 def resolve_access(chain):
-    """Return the effective access for a member along ``chain``.
-
-    ``chain`` items are mappings with ``is_root``, ``owned_by_id``, ``user_id``
-    and ``explicit`` (one of the access levels, or None).
-    """
+    """Resolve the nearest explicit grant, with creator access local to each node."""
     current = INVISIBLE
     inherited = None
     for node in chain:
@@ -46,33 +33,25 @@ def resolve_access(chain):
             current = EDITABLE
             inherited = None
             continue
-
         explicit = node.get("explicit")
-        parent_access = current
-        if _is_creator(node):
-            current = EDITABLE
-            if parent_access == INVISIBLE:
-                inherited = INVISIBLE
-            elif explicit is not None:
-                inherited = _clamp(explicit, parent_access)
-            continue
-
-        if parent_access == INVISIBLE:
-            current = INVISIBLE
-            inherited = INVISIBLE
-            continue
-
-        if explicit is None:
-            current = inherited if inherited is not None else INVISIBLE
-            if current == EDITABLE and parent_access != EDITABLE:
-                current = parent_access
-            if current == INVISIBLE:
-                inherited = INVISIBLE
-            continue
-
-        current = _clamp(explicit, parent_access)
-        inherited = current
+        if explicit is not None:
+            inherited = explicit
+        current = EDITABLE if _is_creator(node) else (inherited or INVISIBLE)
     return current
+
+
+def navigation_ancestor_ids(nodes_by_id, access_by_id):
+    """Folders needed to reach accessible descendants, without granting inherited access."""
+    ancestors = set()
+    for node_id, access in access_by_id.items():
+        if not can_view(access):
+            continue
+        node = nodes_by_id[node_id]
+        parent = nodes_by_id.get(node.parent_id)
+        while parent is not None and parent.id not in ancestors:
+            ancestors.add(parent.id)
+            parent = nodes_by_id.get(parent.parent_id)
+    return ancestors
 
 
 def can_view(access):

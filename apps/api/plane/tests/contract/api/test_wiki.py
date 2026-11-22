@@ -53,6 +53,8 @@ class TestWikiTokenReads:
     def test_hidden_nodes_not_disclosed(self, api_key_client, workspace, wiki_file, create_user):
         from plane.db.models import User
 
+        # Workspace admins intentionally retain access to every Wiki node.
+        WorkspaceMember.objects.filter(workspace=workspace, member=create_user).update(role=15)
         other = User.objects.create(email="wiki-other@example.com", username="wiki-other")
         wiki_file.owned_by = other
         wiki_file.save()
@@ -62,6 +64,34 @@ class TestWikiTokenReads:
         assert api_key_client.get(base + "search/?q=正文").data == []
         WikiNodePermission.objects.create(workspace=workspace, node=wiki_file, member=create_user, access="visible")
         assert api_key_client.get(base + f"nodes/{wiki_file.id}/").status_code == 200
+
+    def test_token_can_reach_granted_file_through_hidden_folder(
+        self, api_key_client, workspace, wiki_file, create_user
+    ):
+        from plane.db.models import User
+
+        WorkspaceMember.objects.filter(workspace=workspace, member=create_user).update(role=15)
+        owner = User.objects.create(email="wiki-owner@example.com", username="wiki-owner")
+        folder = WikiNode.objects.create(
+            workspace=workspace, parent=wiki_file.parent, owned_by=owner, name="Hidden", node_type=WikiNode.FOLDER
+        )
+        wiki_file.parent = folder
+        wiki_file.owned_by = owner
+        wiki_file.save()
+        sibling = WikiNode.objects.create(
+            workspace=workspace, parent=folder, owned_by=owner, name="Private sibling", node_type=WikiNode.FILE
+        )
+        WikiNodePermission.objects.create(workspace=workspace, node=folder, member=create_user, access="invisible")
+        WikiNodePermission.objects.create(workspace=workspace, node=wiki_file, member=create_user, access="editable")
+        base = f"/api/v1/workspaces/{workspace.slug}/wiki/"
+        nodes = {node["id"]: node for node in api_key_client.get(base + "nodes/").data}
+        assert nodes[str(folder.id)]["access"] == "visible"
+        assert nodes[str(folder.id)]["can_create_child"] is False
+        assert nodes[str(wiki_file.id)]["access"] == "editable"
+        assert str(sibling.id) not in nodes
+        assert api_key_client.get(base + f"nodes/{sibling.id}/").status_code == 404
+        assert api_key_client.get(base + f"nodes/{wiki_file.id}/").status_code == 200
+        assert [node["id"] for node in api_key_client.get(base + "search/?q=正文").data] == [str(wiki_file.id)]
 
     def test_archived_listing(self, api_key_client, workspace, wiki_file):
         wiki_file.archived_at = timezone.now()

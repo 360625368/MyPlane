@@ -47,21 +47,21 @@ class TestWikiAccess:
         ]
         assert resolve_access(chain) == EDITABLE
 
-    def test_invisible_ancestor_hides_a_looser_child_grant(self):
+    def test_child_grant_overrides_invisible_ancestor(self):
         chain = [
             _node(is_root=True),
             _node(owned_by_id="creator", explicit=INVISIBLE),
             _node(owned_by_id="creator", explicit=EDITABLE),
         ]
-        assert resolve_access(chain) == INVISIBLE
+        assert resolve_access(chain) == EDITABLE
 
-    def test_visible_parent_cannot_be_raised_to_editable(self):
+    def test_child_can_be_editable_under_visible_parent(self):
         chain = [
             _node(is_root=True),
             _node(owned_by_id="creator", explicit=VISIBLE),
             _node(owned_by_id="creator", explicit=EDITABLE),
         ]
-        assert resolve_access(chain) == VISIBLE
+        assert resolve_access(chain) == EDITABLE
 
     def test_editable_parent_can_be_narrowed(self):
         chain = [
@@ -153,35 +153,76 @@ class TestWikiNodes:
         hidden = session_client.get(f"/api/workspaces/{workspace.slug}/wiki/nodes/{child.data['id']}/")
         assert hidden.status_code == status.HTTP_404_NOT_FOUND
 
-    def test_child_grant_cannot_bypass_an_invisible_parent(self, session_client, workspace):
+    @pytest.mark.parametrize("parent_access", ["visible", "invisible"])
+    @pytest.mark.parametrize("child_access", ["visible", "editable"])
+    def test_child_grants_override_parent_without_widening_siblings(
+        self, session_client, workspace, create_user, parent_access, child_access
+    ):
         other = _member(workspace, 15)
+        owner = create_user
+        base = f"/api/workspaces/{workspace.slug}/wiki/nodes/"
         parent = session_client.post(
-            f"/api/workspaces/{workspace.slug}/wiki/nodes/",
+            base,
             {"parent_id": _root_id(session_client, workspace), "name": "Parent", "node_type": "folder"},
             format="json",
         ).data
-        child = session_client.post(
-            f"/api/workspaces/{workspace.slug}/wiki/nodes/",
-            {"parent_id": parent["id"], "name": "Child", "node_type": "file"},
-            format="json",
+        nested = session_client.post(
+            base, {"parent_id": parent["id"], "name": "Nested", "node_type": "folder"}, format="json"
         ).data
-        session_client.put(
-            f"/api/workspaces/{workspace.slug}/wiki/nodes/{parent['id']}/access/",
-            {"member_id": str(other.id), "access": "invisible"},
-            format="json",
+        children = [
+            session_client.post(
+                base, {"parent_id": nested["id"], "name": name, "node_type": "file"}, format="json"
+            ).data
+            for name in ["Shared", "Sibling"]
+        ]
+        assert (
+            session_client.put(
+                base + parent["id"] + "/access/", {"member_id": str(other.id), "access": parent_access}, format="json"
+            ).status_code
+            == status.HTTP_200_OK
         )
-        blocked = session_client.put(
-            f"/api/workspaces/{workspace.slug}/wiki/nodes/{child['id']}/access/",
-            {"member_id": str(other.id), "access": "editable"},
-            format="json",
+        child = children[0]
+        assert (
+            session_client.put(
+                base + child["id"] + "/access/", {"member_id": str(other.id), "access": child_access}, format="json"
+            ).status_code
+            == status.HTTP_200_OK
         )
-        assert blocked.status_code == status.HTTP_400_BAD_REQUEST
 
         session_client.force_authenticate(user=other)
+        listing = session_client.get(base)
+        by_id = {node["id"]: node for node in listing.data}
+        assert by_id[child["id"]]["access"] == child_access
+        for folder in [parent, nested]:
+            assert by_id[folder["id"]]["access"] == "visible"
+            assert by_id[folder["id"]]["can_create_child"] is False
+            assert session_client.get(base + folder["id"] + "/").status_code == status.HTTP_200_OK
+            assert (
+                session_client.post(
+                    base, {"parent_id": folder["id"], "name": "Denied", "node_type": "file"}, format="json"
+                ).status_code
+                == status.HTTP_400_BAD_REQUEST
+            )
+        assert (children[1]["id"] in by_id) == (parent_access == "visible")
+        sibling_response = session_client.get(base + children[1]["id"] + "/")
+        assert sibling_response.status_code == (200 if parent_access == "visible" else 404)
+        detail = session_client.get(base + child["id"] + "/")
+        assert detail.status_code == status.HTTP_200_OK
+        assert detail.data["access"] == child_access
+        change = session_client.post(base + child["id"] + "/changes/", {}, format="json")
+        assert change.status_code == (201 if child_access == "editable" else 403)
+
+        session_client.force_authenticate(user=owner)
         assert (
-            session_client.get(f"/api/workspaces/{workspace.slug}/wiki/nodes/{child['id']}/").status_code
-            == status.HTTP_404_NOT_FOUND
+            session_client.put(
+                base + child["id"] + "/access/", {"member_id": str(other.id), "access": None}, format="json"
+            ).status_code
+            == status.HTTP_200_OK
         )
+        session_client.force_authenticate(user=other)
+        listing = {node["id"]: node for node in session_client.get(base).data}
+        assert (parent["id"] in listing) == (parent_access == "visible")
+        assert (child["id"] in listing) == (parent_access == "visible")
 
     def test_only_the_creator_can_delete_or_change_access(self, session_client, workspace, create_user):
         other = _member(workspace, 15)
