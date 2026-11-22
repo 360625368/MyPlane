@@ -19,10 +19,17 @@ import {
 } from "@makeplane/propel/components/dialog";
 import { useWikiFileNavigation } from "@/components/wiki/use-wiki-file-navigation";
 import { Icon } from "@makeplane/propel/components/icon";
+import { IconButton } from "@makeplane/propel/components/icon-button";
 import { ListItem, ListItemLabel } from "@makeplane/propel/components/list";
 import { Tab, Tabs, TabsList } from "@makeplane/propel/components/tabs";
 import { ListItemLink } from "@makeplane/propel/elements/list";
-import { ChevronDownOutline, FileOutline, FolderOutline } from "@makeplane/propel/icons";
+import {
+  ArrowCollapseOutline,
+  ArrowExpandOutline,
+  ChevronDownOutline,
+  FileOutline,
+  FolderOutline,
+} from "@makeplane/propel/icons";
 import { Logo } from "@plane/blocks/emoji-icon-picker";
 import { useTranslation } from "@plane/i18n";
 import type { TTranslationKeys } from "@plane/i18n";
@@ -138,7 +145,7 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
   const [draftName, setDraftName] = useState("");
   const [rename, setRename] = useState("");
   const [moveTarget, setMoveTarget] = useState("");
-  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
   const nodesById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
   const root = nodes.find((node) => node.is_root);
@@ -177,32 +184,9 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
     setMoveTarget("");
   }, [selected?.id, selected?.name]);
 
-  const ancestorIds = useCallback(
-    (id: string) => {
-      const ids: string[] = [];
-      let current = nodesById.get(id);
-      const seen = new Set<string>();
-      while (current?.parent_id && !seen.has(current.parent_id)) {
-        seen.add(current.parent_id);
-        ids.push(current.parent_id);
-        current = nodesById.get(current.parent_id);
-      }
-      return ids;
-    },
-    [nodesById]
-  );
-
   useEffect(() => {
-    if (!selected) return;
-    const openIds = new Set(ancestorIds(selected.id));
-    if (openIds.size === 0) return;
-    setCollapsedIds((current) => {
-      if (![...openIds].some((id) => current.has(id))) return current;
-      const next = new Set(current);
-      openIds.forEach((id) => next.delete(id));
-      return next;
-    });
-  }, [ancestorIds, selected]);
+    setExpandedIds(new Set());
+  }, [workspaceSlug]);
 
   const childrenOf = useCallback(
     (parentId: string) =>
@@ -249,10 +233,10 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
   };
 
   const toggleFolder = (id: string, open: boolean) => {
-    setCollapsedIds((current) => {
+    setExpandedIds((current) => {
       const next = new Set(current);
-      if (open) next.delete(id);
-      else next.add(id);
+      if (open) next.add(id);
+      else next.delete(id);
       return next;
     });
   };
@@ -301,7 +285,7 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
     );
     if (node.node_type === "folder") {
       const children = childrenOf(node.id);
-      const open = !collapsedIds.has(node.id);
+      const open = expandedIds.has(node.id);
       return (
         <div key={node.id}>
           <WikiDraggableRow
@@ -499,25 +483,50 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
               <Tab value="recent" label={t("workspace_wiki.recent")} />
             </TabsList>
           </Tabs>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              void wikiService.search(workspaceSlug, searchQuery).then((items) => {
-                setExplorerTab("wiki");
-                setSearchResults(items);
-                setShowTrash(false);
-                setShowArchive(false);
-                return undefined;
-              });
-            }}
-          >
-            <input
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              placeholder={t("workspace_wiki.search_placeholder")}
-              className="h-8 w-full rounded-md border border-subtle bg-layer-1 px-2 text-body-sm-regular"
-            />
-          </form>
+          <div className="flex items-center gap-1">
+            <form
+              className="min-w-0 flex-1"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void wikiService.search(workspaceSlug, searchQuery).then((items) => {
+                  setExplorerTab("wiki");
+                  setSearchResults(items);
+                  setShowTrash(false);
+                  setShowArchive(false);
+                  return undefined;
+                });
+              }}
+            >
+              <input
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder={t("workspace_wiki.search_placeholder")}
+                className="h-8 w-full rounded-md border border-subtle bg-layer-1 px-2 text-body-sm-regular"
+              />
+            </form>
+            {!showTrash && !showArchive && (
+              <div className="flex shrink-0 items-center gap-1">
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  aria-label={t("workspace_wiki.collapse_all")}
+                  showTooltip
+                  icon={<Icon icon={ArrowCollapseOutline} />}
+                  onClick={() => setExpandedIds(new Set())}
+                />
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  aria-label={t("workspace_wiki.expand_all")}
+                  showTooltip
+                  icon={<Icon icon={ArrowExpandOutline} />}
+                  onClick={() =>
+                    setExpandedIds(new Set(nodes.filter((node) => node.node_type === "folder").map((node) => node.id)))
+                  }
+                />
+              </div>
+            )}
+          </div>
           {searchResults && (
             <div className="flex flex-col gap-1">
               {searchResults.length === 0 && (

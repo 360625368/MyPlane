@@ -232,6 +232,8 @@
     "notice_closed": "关闭了您对 {name} 的修改",
     "notice_access": "更新了您对 {name} 的权限",
     "notice_locked": "锁定了 {name}",
-    "notice_archived": "归档了 {name}"
+    "notice_archived": "归档了 {name}",
+    "collapse_all": "全部折叠",
+    "expand_all": "全部展开"
   }
 }

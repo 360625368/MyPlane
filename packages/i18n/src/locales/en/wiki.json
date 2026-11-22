@@ -232,6 +232,8 @@
     "notice_closed": "closed your change to {name}",
     "notice_access": "updated your access to {name}",
     "notice_locked": "locked {name}",
-    "notice_archived": "archived {name}"
+    "notice_archived": "archived {name}",
+    "collapse_all": "Collapse all",
+    "expand_all": "Expand all"
   }
 }
