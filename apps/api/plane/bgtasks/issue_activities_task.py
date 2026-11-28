@@ -17,6 +17,7 @@ from django.utils import timezone
 # Module imports
 from plane.app.serializers import IssueActivitySerializer
 from plane.bgtasks.notification_task import notifications
+from plane.bgtasks.dingtalk_notifications import queue_work_item_notification
 from plane.db.models import (
     CommentReaction,
     Cycle,
@@ -1628,6 +1629,14 @@ def issue_activity(
 
         # Save all the values to database
         issue_activities_created = IssueActivity.objects.bulk_create(issue_activities)
+
+        try:
+            queue_work_item_notification(
+                type, issue_id, project_id, actor_id,
+                [activity.field for activity in issue_activities_created if activity.field],
+            )
+        except Exception as exc:
+            log_exception(exc)
 
         if notification:
             notifications.delay(

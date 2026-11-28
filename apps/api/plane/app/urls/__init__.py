@@ -19,6 +19,7 @@ from .state import urlpatterns as state_urls
 from .user import urlpatterns as user_urls
 from .views import urlpatterns as view_urls
 from .webhook import urlpatterns as webhook_urls
+from .dingtalk import urlpatterns as dingtalk_urls
 from .wiki import urlpatterns as wiki_urls
 from .workspace import urlpatterns as workspace_urls
 from .timezone import urlpatterns as timezone_urls
@@ -44,6 +45,7 @@ urlpatterns = [
     *api_urls,
     *webhook_urls,
     *wiki_urls,
+    *dingtalk_urls,
     *timezone_urls,
     *exporter_urls,
 ]
