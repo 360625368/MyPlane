@@ -55,8 +55,10 @@ def access_token(config, refresh=False):
     return token
 
 
-def send_member_message(config, binding, content):
+def send_member_message(config, binding, content, message_type="text"):
     """Send once; ambiguous timeouts must never trigger automatic retries."""
+    if message_type not in ("text", "markdown"):
+        raise ValueError("Unsupported message type")
     if not config.enabled:
         raise WeComError("wecom_disabled")
     if not binding.wecom_user_id or binding.wecom_user_id == "@all" or "|" in binding.wecom_user_id:
@@ -68,9 +70,9 @@ def send_member_message(config, binding, content):
         params={"access_token": access_token(config)},
         payload={
             "touser": binding.wecom_user_id,
-            "msgtype": "text",
+            "msgtype": message_type,
             "agentid": int(config.agent_id),
-            "text": {"content": content},
+            message_type: {"content": content},
             "safe": 0,
         },
     )

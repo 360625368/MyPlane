@@ -148,6 +148,12 @@ def test_provider_payload_token_cache_and_timeout_redaction(setup, monkeypatch):
     with pytest.raises(WeComError, match="^wecom_unavailable$"):
         send_member_message(config, binding, "hello")
     assert post.call_count == 3
+    post.side_effect = None
+    post.return_value = message_response
+    send_member_message(config, binding, "**任务更新**", message_type="markdown")
+    assert post.call_args.kwargs["json"]["msgtype"] == "markdown"
+    assert post.call_args.kwargs["json"]["markdown"] == {"content": "**任务更新**"}
+    assert "text" not in post.call_args.kwargs["json"]
 
 
 @pytest.mark.contract
@@ -213,6 +219,12 @@ def test_work_item_notification_recipients_content_and_deleted_assignees(setup, 
     assert set(args[3]) == {str(one.id), str(two.id)}
     assert "Fix login" in args[4] and "Login fails" in args[4] and "Todo" in args[4]
     assert "https://plane.example.com/" in args[4] and "<p>" not in args[4]
+    Issue.objects.filter(pk=issue.id).update(description_html="<p>" + "长摘要" * 1000 + "</p>")
+    queue_work_item_notification("issue.activity.updated", issue.id, project.id, admin.id, ["priority"])
+    formatted = queued.call_args.args[4]
+    assert len(formatted.encode("utf-8")) <= 2048
+    assert "**内容摘要**" in formatted and "[查看 Work item 详情](https://plane.example.com/" in formatted
+    assert formatted.endswith(f"/issues/{issue.id})")
     from plane.bgtasks.issue_activities_task import issue_activity
     import json
 
@@ -232,10 +244,39 @@ def test_work_item_notification_recipients_content_and_deleted_assignees(setup, 
     queue_work_item_notification("issue.activity.updated", issue.id, project.id, admin.id, [])
     queued.assert_not_called()
     queue_work_item_notification("issue.activity.updated", issue.id, project.id, admin.id, ["priority"])
-    assert "priority" in queued.call_args.args[4]
+    assert "优先级" in queued.call_args.args[4]
+    one.display_name = "Editor A"
+    one.save()
+    for event in ("issue.activity.created", "issue.activity.updated"):
+        queued.reset_mock()
+        queue_work_item_notification(event, issue.id, project.id, one.id, ["priority"])
+        event_args = queued.call_args.args
+        assert event_args[3] == [str(two.id)]
+        assert event_args[4].startswith("### Work item ")
+        assert "触发人：Editor A" in event_args[4]
+        assert event_args[5] == str(one.id)
+    sending_guard = mocker.patch("plane.bgtasks.wecom_notifications.send_member_message")
+    deliver_work_item_notification(
+        str(workspace.id), str(project.id), "issue.activity.updated", [str(one.id), str(two.id)], "changed", str(one.id)
+    )
+    assert sending_guard.call_count == 1
+    assert sending_guard.call_args.kwargs == {"message_type": "markdown"}
+    assert sending_guard.call_args.args[1].member_id == two.id
+    queued.reset_mock()
+    queue_work_item_notification("issue.activity.updated", issue.id, project.id, two.id, ["priority"])
+    assert queued.call_args.args[3] == [str(one.id)]
+    IssueAssignee.objects.filter(issue=issue, assignee=two).update(deleted_at=timezone.now())
+    queued.reset_mock()
+    queue_work_item_notification("issue.activity.updated", issue.id, project.id, one.id, ["priority"])
+    queued.assert_not_called()
+    IssueAssignee.all_objects.filter(issue=issue, assignee=two).update(deleted_at=None)
     queued.reset_mock()
     Issue.all_objects.filter(pk=issue.id).update(deleted_at=timezone.now())
     IssueAssignee.objects.filter(issue=issue).update(deleted_at=timezone.now())
+    queue_work_item_notification("issue.activity.deleted", issue.id, project.id, one.id, [])
+    assert queued.call_args.args[3] == [str(two.id)]
+    assert "Editor A" in queued.call_args.args[4]
+    queued.reset_mock()
     queue_work_item_notification("issue.activity.deleted", issue.id, project.id, admin.id, [])
     args = queued.call_args.args
     assert set(args[3]) == {str(one.id), str(two.id)}
