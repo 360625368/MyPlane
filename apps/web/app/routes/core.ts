@@ -279,8 +279,8 @@ export const coreRoutes: RouteConfigEntry[] = [
             "./(all)/[workspaceSlug]/(settings)/settings/(workspace)/exports/page.tsx"
           ),
           route(
-            ":workspaceSlug/settings/dingtalk",
-            "./(all)/[workspaceSlug]/(settings)/settings/(workspace)/dingtalk/page.tsx"
+            ":workspaceSlug/settings/wecom",
+            "./(all)/[workspaceSlug]/(settings)/settings/(workspace)/wecom/page.tsx"
           ),
           route(
             ":workspaceSlug/settings/webhooks",

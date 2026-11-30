@@ -14,12 +14,12 @@ import { BreadcrumbLink } from "@/components/common/breadcrumb-link";
 import { SettingsPageHeader } from "@/components/settings/page-header";
 import { WORKSPACE_SETTINGS_ICONS } from "@/components/settings/workspace/sidebar/item-icon";
 
-export const DingTalkWorkspaceSettingsHeader = observer(function DingTalkWorkspaceSettingsHeader() {
+export const WeComWorkspaceSettingsHeader = observer(function WeComWorkspaceSettingsHeader() {
   // translation
   const { t } = useTranslation();
   // derived values
-  const settingsDetails = WORKSPACE_SETTINGS.dingtalk;
-  const Icon = WORKSPACE_SETTINGS_ICONS.dingtalk;
+  const settingsDetails = WORKSPACE_SETTINGS.wecom;
+  const Icon = WORKSPACE_SETTINGS_ICONS.wecom;
 
   return (
     <SettingsPageHeader

@@ -28,31 +28,33 @@ import { SettingsHeading } from "@/components/settings/heading";
 import { NotAuthorizedView } from "@/components/auth-screens/not-authorized-view";
 import { PageHead } from "@/components/core/page-title";
 import { useUserPermissions } from "@/hooks/store/user";
-import { DingTalkService } from "@/services/dingtalk.service";
-import type { TDingTalkConfig, TDingTalkMember } from "@/services/dingtalk.service";
+import { WeComService } from "@/services/wecom.service";
+import type { TWeComConfig, TWeComMember } from "@/services/wecom.service";
 
-import { DingTalkWorkspaceSettingsHeader } from "./header";
+import { WeComWorkspaceSettingsHeader } from "./header";
 
-const service = new DingTalkService();
+const service = new WeComService();
 const errorCodes = new Set([
-  "dingtalk_secret_required",
-  "dingtalk_secret_unavailable",
-  "dingtalk_not_configured",
-  "dingtalk_user_already_bound",
-  "dingtalk_message_required",
-  "dingtalk_member_unbound",
-  "dingtalk_rate_limited",
-  "dingtalk_unavailable",
-  "dingtalk_rejected",
-  "dingtalk_recipient_rejected",
-  "dingtalk_disabled",
+  "wecom_secret_required",
+  "wecom_secret_unavailable",
+  "wecom_not_configured",
+  "wecom_user_already_bound",
+  "wecom_message_required",
+  "wecom_member_unbound",
+  "wecom_rate_limited",
+  "wecom_unavailable",
+  "wecom_rejected",
+  "wecom_ip_not_allowed",
+  "wecom_recipient_rejected",
+  "wecom_disabled",
+  "wecom_message_too_long",
 ]);
 
-function DingTalkSettings({ slug }: { slug: string }) {
+function WeComSettings({ slug }: { slug: string }) {
   const { t } = useTranslation();
-  const [config, setConfig] = useState<TDingTalkConfig | null>(null);
+  const [config, setConfig] = useState<TWeComConfig | null>(null);
   const [secret, setSecret] = useState("");
-  const [members, setMembers] = useState<TDingTalkMember[]>([]);
+  const [members, setMembers] = useState<TWeComMember[]>([]);
   const [savedBindings, setSavedBindings] = useState<Record<string, string>>({});
   const [recipient, setRecipient] = useState<string | null>(null);
   const [content, setContent] = useState("");
@@ -70,7 +72,7 @@ function DingTalkSettings({ slug }: { slug: string }) {
         if (!active) return;
         setConfig(result.config);
         setMembers(result.members);
-        setSavedBindings(Object.fromEntries(result.members.map((member) => [member.id, member.dingtalk_user_id])));
+        setSavedBindings(Object.fromEntries(result.members.map((member) => [member.id, member.wecom_user_id])));
         setStatus(null);
       } catch {
         if (active) setStatus({ key: "error", error: true });
@@ -106,16 +108,16 @@ function DingTalkSettings({ slug }: { slug: string }) {
   const selectedMember = members.find((member) => member.id === recipient);
   const field = "rounded-md border border-subtle bg-layer-1 px-3 py-2 text-body-sm-regular";
   return (
-    <SettingsContentWrapper header={<DingTalkWorkspaceSettingsHeader />}>
-      <PageHead title={t("workspace_dingtalk.title")} />
+    <SettingsContentWrapper header={<WeComWorkspaceSettingsHeader />}>
+      <PageHead title={t("workspace_wecom.title")} />
       <div className="space-y-8">
-        <SettingsHeading title={t("workspace_dingtalk.title")} description={t("workspace_dingtalk.description")} />
+        <SettingsHeading title={t("workspace_wecom.title")} description={t("workspace_wecom.description")} />
         {status && !status.check && (
           <p
             role={status.error ? "alert" : "status"}
             className={status.error ? "text-danger-primary" : "text-secondary"}
           >
-            {t(`workspace_dingtalk.${status.key}`)}
+            {t(`workspace_wecom.${status.key}`)}
           </p>
         )}
         {loading ? (
@@ -125,7 +127,7 @@ function DingTalkSettings({ slug }: { slug: string }) {
             variant="secondary"
             size="sm"
             stretch="auto"
-            label={t("workspace_dingtalk.retry")}
+            label={t("workspace_wecom.retry")}
             onClick={() => setRetry((value) => value + 1)}
           />
         ) : (
@@ -137,13 +139,12 @@ function DingTalkSettings({ slug }: { slug: string }) {
                 void run(async () => {
                   const saved = await service.save(slug, {
                     corp_id: config.corp_id,
-                    app_key: config.app_key,
-                    robot_code: config.robot_code,
+                    agent_id: config.agent_id,
                     enabled: config.enabled,
                     notify_created: config.notify_created,
                     notify_updated: config.notify_updated,
                     notify_deleted: config.notify_deleted,
-                    app_secret: secret,
+                    corp_secret: secret,
                   });
                   setConfig(saved);
                   setSecret("");
@@ -152,12 +153,12 @@ function DingTalkSettings({ slug }: { slug: string }) {
             >
               <fieldset disabled={busy} className="flex flex-col gap-7">
                 <div className="grid w-full grid-cols-1 items-start gap-8 xl:grid-cols-2">
-                  {(["corp_id", "app_key", "robot_code"] as const).map((key) => (
+                  {(["corp_id", "agent_id"] as const).map((key) => (
                     <InputField
                       key={key}
                       size="md"
                       orientation="vertical"
-                      label={t(`workspace_dingtalk.${key}`)}
+                      label={t(`workspace_wecom.${key}`)}
                       value={config[key]}
                       required
                       maxLength={255}
@@ -169,11 +170,11 @@ function DingTalkSettings({ slug }: { slug: string }) {
                     orientation="vertical"
                     type="password"
                     autoComplete="new-password"
-                    label="Client Secret / AppSecret"
+                    label="Application Secret"
                     value={secret}
                     required={!config.has_secret}
                     maxLength={2048}
-                    hint={t(config.has_secret ? "workspace_dingtalk.secret_saved" : "workspace_dingtalk.secret_hint")}
+                    hint={t(config.has_secret ? "workspace_wecom.secret_saved" : "workspace_wecom.secret_hint")}
                     onChange={(event) => setSecret(event.target.value)}
                   />
                 </div>
@@ -183,7 +184,7 @@ function DingTalkSettings({ slug }: { slug: string }) {
                     checked={config.enabled}
                     onChange={(event) => setConfig({ ...config, enabled: event.target.checked })}
                   />
-                  {t("workspace_dingtalk.enabled")}
+                  {t("workspace_wecom.enabled")}
                 </label>
                 <section
                   className="space-y-4 border-t border-subtle pt-6"
@@ -191,9 +192,9 @@ function DingTalkSettings({ slug }: { slug: string }) {
                 >
                   <div className="space-y-1.5">
                     <h4 id="work-item-notifications-heading" className="text-h4-medium text-primary">
-                      {t("workspace_dingtalk.notifications")}
+                      {t("workspace_wecom.notifications")}
                     </h4>
-                    <p className="text-body-xs-regular text-tertiary">{t("workspace_dingtalk.notifications_hint")}</p>
+                    <p className="text-body-xs-regular text-tertiary">{t("workspace_wecom.notifications_hint")}</p>
                   </div>
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                     {(
@@ -215,18 +216,16 @@ function DingTalkSettings({ slug }: { slug: string }) {
                           </span>
                           <input
                             type="checkbox"
-                            aria-label={t(`workspace_dingtalk.${key}`)}
+                            aria-label={t(`workspace_wecom.${key}`)}
                             className="accent-accent-primary size-4 cursor-pointer"
                             checked={config[key] ?? false}
                             onChange={(event) => setConfig({ ...config, [key]: event.target.checked })}
                           />
                         </div>
                         <div className="space-y-1">
-                          <span className="block text-body-sm-medium text-primary">
-                            {t(`workspace_dingtalk.${key}`)}
-                          </span>
+                          <span className="block text-body-sm-medium text-primary">{t(`workspace_wecom.${key}`)}</span>
                           <span className="block text-body-xs-regular leading-relaxed text-tertiary">
-                            {t(`workspace_dingtalk.${key}_description`)}
+                            {t(`workspace_wecom.${key}_description`)}
                           </span>
                         </div>
                       </label>
@@ -234,20 +233,14 @@ function DingTalkSettings({ slug }: { slug: string }) {
                   </div>
                 </section>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    stretch="auto"
-                    label={t("workspace_dingtalk.save")}
-                  />
+                  <Button type="submit" variant="primary" size="sm" stretch="auto" label={t("workspace_wecom.save")} />
                   <Button
                     type="button"
                     variant="secondary"
                     size="sm"
                     stretch="auto"
                     disabled={!config.has_secret}
-                    label={t("workspace_dingtalk.check")}
+                    label={t("workspace_wecom.check")}
                     onClick={() => void run(() => service.act(slug, { action: "check" }), "checked")}
                   />
                   {status?.check && (
@@ -256,7 +249,7 @@ function DingTalkSettings({ slug }: { slug: string }) {
                       className={`flex min-w-0 flex-1 items-center gap-1.5 text-body-xs-regular ${status.error ? "text-danger-primary" : "text-secondary"}`}
                     >
                       <InfoOutline aria-hidden="true" className="size-4 shrink-0" />
-                      <span>{t(`workspace_dingtalk.${status.key}`)}</span>
+                      <span>{t(`workspace_wecom.${status.key}`)}</span>
                     </p>
                   )}
                 </div>
@@ -264,22 +257,22 @@ function DingTalkSettings({ slug }: { slug: string }) {
             </form>
             <section className="space-y-4">
               <SettingsHeading
-                title={t("workspace_dingtalk.members")}
+                title={t("workspace_wecom.members")}
                 variant="h4"
-                description={t("workspace_dingtalk.binding_hint")}
+                description={t("workspace_wecom.binding_hint")}
               />
               <div className="overflow-x-auto rounded-lg border border-subtle">
                 <table className="w-full min-w-[640px] text-left text-body-sm-regular">
                   <thead className="bg-layer-1 text-secondary">
                     <tr className="border-b border-subtle">
                       <th scope="col" className="w-1/3 px-3 py-4 font-medium">
-                        {t("workspace_dingtalk.member_name")}
+                        {t("workspace_wecom.member_name")}
                       </th>
                       <th scope="col" className="px-3 py-4 font-medium">
-                        DingTalk userId
+                        WeCom userId
                       </th>
                       <th scope="col" className="w-64 px-3 py-4 font-medium">
-                        {t("workspace_dingtalk.actions")}
+                        {t("workspace_wecom.actions")}
                       </th>
                     </tr>
                   </thead>
@@ -298,14 +291,14 @@ function DingTalkSettings({ slug }: { slug: string }) {
                               size="md"
                               orientation="vertical"
                               aria-label={member.name}
-                              placeholder="DingTalk userId"
-                              value={member.dingtalk_user_id}
+                              placeholder="WeCom userId"
+                              value={member.wecom_user_id}
                               maxLength={255}
                               disabled={busy}
                               onChange={(event) =>
                                 setMembers((items) =>
                                   items.map((item) =>
-                                    item.id === member.id ? { ...item, dingtalk_user_id: event.target.value } : item
+                                    item.id === member.id ? { ...item, wecom_user_id: event.target.value } : item
                                   )
                                 )
                               }
@@ -320,10 +313,10 @@ function DingTalkSettings({ slug }: { slug: string }) {
                               size="sm"
                               stretch="auto"
                               disabled={busy || !config.has_secret}
-                              label={t("workspace_dingtalk.save")}
+                              label={t("workspace_wecom.save")}
                               onClick={() =>
                                 void run(async () => {
-                                  const userId = member.dingtalk_user_id.trim();
+                                  const userId = member.wecom_user_id.trim();
                                   await service.bind(slug, member.id, userId);
                                   setSavedBindings((current) => ({ ...current, [member.id]: userId }));
                                 }, "binding_saved")
@@ -339,9 +332,9 @@ function DingTalkSettings({ slug }: { slug: string }) {
                                 !config.has_secret ||
                                 !config.enabled ||
                                 !savedBindings[member.id] ||
-                                member.dingtalk_user_id.trim() !== savedBindings[member.id]
+                                member.wecom_user_id.trim() !== savedBindings[member.id]
                               }
-                              label={t("workspace_dingtalk.send")}
+                              label={t("workspace_wecom.send")}
                               onClick={() => {
                                 setRecipient(member.id);
                                 setContent("");
@@ -370,32 +363,34 @@ function DingTalkSettings({ slug }: { slug: string }) {
                   <DialogHeader>
                     <DialogHeading>
                       <DialogTitle>
-                        {t("workspace_dingtalk.send_title")} · {selectedMember?.name}
+                        {t("workspace_wecom.send_title")} · {selectedMember?.name}
                       </DialogTitle>
                     </DialogHeading>
                   </DialogHeader>
                   <DialogBody>
                     <div className="space-y-4">
-                      <p className="text-body-sm-regular text-secondary">{t("workspace_dingtalk.send_hint")}</p>
+                      <p className="text-body-sm-regular text-secondary">{t("workspace_wecom.send_hint")}</p>
                       <div className="rounded-lg border border-subtle bg-layer-2 px-3 py-2 text-body-sm-regular">
                         <span className="font-medium">{selectedMember?.name}</span>
                         <span className="ml-2 text-tertiary">{recipient ? savedBindings[recipient] : ""}</span>
                       </div>
                       <label className="flex flex-col gap-2 text-body-sm-medium">
-                        {t("workspace_dingtalk.message")}
+                        {t("workspace_wecom.message")}
                         <textarea
                           className={`${field} focus:ring-brand-primary min-h-36 resize-y focus:ring-2 focus:outline-none`}
                           rows={5}
                           value={content}
-                          maxLength={2000}
+                          maxLength={2048}
                           disabled={busy}
                           onChange={(event) => setContent(event.target.value)}
                         />
                       </label>
-                      <p className="text-right text-caption-sm-regular text-tertiary">{content.length} / 2000</p>
+                      <p className="text-right text-caption-sm-regular text-tertiary">
+                        {new TextEncoder().encode(content).length} / 2048 bytes
+                      </p>
                       {status?.error && (
                         <p role="alert" className="text-body-sm-regular text-danger-primary">
-                          {t(`workspace_dingtalk.${status.key}`)}
+                          {t(`workspace_wecom.${status.key}`)}
                         </p>
                       )}
                     </div>
@@ -417,9 +412,15 @@ function DingTalkSettings({ slug }: { slug: string }) {
                     variant="primary"
                     size="md"
                     stretch="auto"
-                    label={t("workspace_dingtalk.send")}
+                    label={t("workspace_wecom.send")}
                     loading={busy}
-                    disabled={busy || !config.enabled || !recipient || !content.trim()}
+                    disabled={
+                      busy ||
+                      !config.enabled ||
+                      !recipient ||
+                      !content.trim() ||
+                      new TextEncoder().encode(content).length > 2048
+                    }
                     onClick={() => {
                       if (recipient)
                         void run(async () => {
@@ -439,11 +440,11 @@ function DingTalkSettings({ slug }: { slug: string }) {
   );
 }
 
-export default observer(function DingTalkSettingsPage() {
+export default observer(function WeComSettingsPage() {
   const { workspaceSlug } = useParams();
   const { allowPermissions } = useUserPermissions();
   if (!allowPermissions([EUserPermissions.ADMIN], EUserPermissionsLevel.WORKSPACE))
     return <NotAuthorizedView section="settings" className="h-auto" />;
   const slug = workspaceSlug ?? "";
-  return <DingTalkSettings key={slug} slug={slug} />;
+  return <WeComSettings key={slug} slug={slug} />;
 });

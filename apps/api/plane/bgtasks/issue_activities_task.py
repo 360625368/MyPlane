@@ -17,7 +17,7 @@ from django.utils import timezone
 # Module imports
 from plane.app.serializers import IssueActivitySerializer
 from plane.bgtasks.notification_task import notifications
-from plane.bgtasks.dingtalk_notifications import queue_work_item_notification
+from plane.bgtasks.wecom_notifications import queue_work_item_notification
 from plane.db.models import (
     CommentReaction,
     Cycle,

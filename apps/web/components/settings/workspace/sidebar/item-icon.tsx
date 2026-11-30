@@ -22,5 +22,5 @@ export const WORKSPACE_SETTINGS_ICONS: Record<TWorkspaceSettingsTabs, IconGlyph 
   export: ExportOutline,
   "billing-and-plans": BillingsOutline,
   webhooks: WebhooksOutline,
-  dingtalk: WebhooksOutline,
+  wecom: WebhooksOutline,
 };

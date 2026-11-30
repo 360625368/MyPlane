@@ -9,15 +9,15 @@ from django.db.models import Q
 from django.utils.html import strip_tags
 
 from plane.db.models import (
-    DingTalkIntegration,
-    DingTalkMemberBinding,
+    WeComIntegration,
+    WeComMemberBinding,
     Issue,
     IssueAssignee,
     ProjectMember,
     WorkspaceMember,
     User,
 )
-from plane.utils.dingtalk import send_member_message
+from plane.utils.wecom import send_member_message
 from plane.utils.exception_logger import log_exception
 
 EVENTS = {
@@ -39,7 +39,7 @@ def queue_work_item_notification(event, issue_id, project_id, actor_id, changes)
     if not issue or issue.is_draft:
         return
     field, label = EVENTS[event]
-    if not DingTalkIntegration.objects.filter(workspace_id=issue.workspace_id, enabled=True, **{field: True}).exists():
+    if not WeComIntegration.objects.filter(workspace_id=issue.workspace_id, enabled=True, **{field: True}).exists():
         return
     # Deletion cascades soft-delete assignee rows asynchronously; retain the deleted item's assignees.
     assignments = IssueAssignee.all_objects if event == "issue.activity.deleted" else IssueAssignee.objects
@@ -66,7 +66,11 @@ def queue_work_item_notification(event, issue_id, project_id, actor_id, changes)
     if base and urlsplit(base).scheme in ("http", "https") and event != "issue.activity.deleted":
         text += f"\n{base}/{issue.workspace.slug}/projects/{issue.project_id}/issues/{issue.id}"
     deliver_work_item_notification.delay(
-        str(issue.workspace_id), str(project_id), event, [str(value) for value in recipients], text[:2000]
+        str(issue.workspace_id),
+        str(project_id),
+        event,
+        [str(value) for value in recipients],
+        text.encode("utf-8")[:2048].decode("utf-8", errors="ignore"),
     )
 
 
@@ -75,7 +79,7 @@ def deliver_work_item_notification(workspace_id, project_id, event, recipients, 
     if event not in EVENTS:
         return
     field, _ = EVENTS[event]
-    config = DingTalkIntegration.objects.filter(workspace_id=workspace_id, enabled=True, **{field: True}).first()
+    config = WeComIntegration.objects.filter(workspace_id=workspace_id, enabled=True, **{field: True}).first()
     if not config:
         return
     active_members = WorkspaceMember.objects.filter(
@@ -90,7 +94,7 @@ def deliver_work_item_notification(workspace_id, project_id, event, recipients, 
         is_active=True,
     ).values_list("member_id", flat=True)
     bindings = (
-        DingTalkMemberBinding.objects.filter(
+        WeComMemberBinding.objects.filter(
             integration=config,
             member_id__in=set(recipients),
         )
