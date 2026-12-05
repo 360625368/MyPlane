@@ -67,6 +67,19 @@ WEB_URL="http://${PUBLIC_HOST}:${WEB_PORT}"
 ADMIN_URL="http://${PUBLIC_HOST}:${ADMIN_PORT}"
 API_URL="http://${PUBLIC_HOST}:${API_PORT}"
 ORIGINS="${WEB_URL},${ADMIN_URL},${API_URL}"
+PUBLIC_HTTPS_URL=""
+compose=(sudo docker compose)
+if [[ -f .env ]]; then
+  PUBLIC_HTTPS_URL=$(awk -F= '$1 == "PLANE_PUBLIC_HTTPS_URL" { print substr($0, index($0, "=") + 1) }' .env)
+fi
+if [[ -n "$PUBLIC_HTTPS_URL" ]]; then
+  if [[ ! "$PUBLIC_HTTPS_URL" =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.-]*[a-zA-Z0-9]$ || ! -f Caddyfile.https ]]; then
+    echo "PLANE_PUBLIC_HTTPS_URL requires a bare HTTPS hostname and an existing Caddyfile.https." >&2
+    exit 1
+  fi
+  compose+=(-f docker-compose.yml -f docker-compose.override.yml -f deployments/cli/community/docker-compose.https.yml)
+  ORIGINS="$PUBLIC_HTTPS_URL,$ORIGINS"
+fi
 
 umask 077
 if [[ ! -f .env || ! -f apps/api/.env || ! -f live.env ]]; then
@@ -151,9 +164,9 @@ EOF
 fi
 chmod 600 .env apps/api/.env live.env
 
-python3 - "$WEB_URL" "$ADMIN_URL" "$ORIGINS" << 'PY'
+python3 - "${PUBLIC_HTTPS_URL:-$WEB_URL}" "${PUBLIC_HTTPS_URL:-$ADMIN_URL}" "$ORIGINS" "$WEB_PORT" << 'PY'
 import pathlib, sys
-web_url, admin_url, origins = sys.argv[1:]
+web_url, admin_url, origins, web_port = sys.argv[1:]
 updates = {
     pathlib.Path("apps/api/.env"): {
         "CORS_ALLOWED_ORIGINS": origins,
@@ -167,7 +180,7 @@ updates = {
         "CORS_ALLOWED_ORIGINS": origins,
     },
     pathlib.Path(".env"): {
-        "LISTEN_HTTP_PORT": web_url.rsplit(":", 1)[-1],
+        "LISTEN_HTTP_PORT": web_port,
     },
 }
 
@@ -294,21 +307,21 @@ services:
           memory: 256M
 EOF
 
-sudo docker compose config --quiet
+"${compose[@]}" config --quiet
 if [[ "$BUILD" -eq 1 ]]; then
   # Build one service at a time to limit peak memory on small hosts.
   for service in api web admin space live proxy; do
-    sudo docker compose build "$service"
+    "${compose[@]}" build "$service"
   done
 fi
-sudo docker compose up -d plane-db plane-redis plane-mq plane-minio
+"${compose[@]}" up -d plane-db plane-redis plane-mq plane-minio
 # Initialize/update the schema on this server's database only.
-sudo docker compose run --rm --no-deps -T migrator </dev/null
-sudo docker compose up -d api
+"${compose[@]}" run --rm --no-deps -T migrator </dev/null
+"${compose[@]}" up -d api
 echo "Waiting for the API container before starting web and proxy..."
 api_ready=0
 for _ in $(seq 1 60); do
-  if sudo docker compose exec -T api python -c 'import os, urllib.request; urllib.request.urlopen("http://127.0.0.1:" + os.getenv("PORT", "8000") + "/api/instances/", timeout=3).close()' </dev/null >/dev/null 2>&1; then
+  if "${compose[@]}" exec -T api python -c 'import os, urllib.request; urllib.request.urlopen("http://127.0.0.1:" + os.getenv("PORT", "8000") + "/api/instances/", timeout=3).close()' </dev/null >/dev/null 2>&1; then
     api_ready=1
     break
   fi
@@ -316,11 +329,11 @@ for _ in $(seq 1 60); do
 done
 if [[ "$api_ready" -ne 1 ]]; then
   echo "API did not become ready inside its container:" >&2
-  sudo docker compose logs --tail 40 api >&2 || true
+  "${compose[@]}" logs --tail 40 api >&2 || true
   exit 1
 fi
 
-sudo docker compose up -d web admin space worker beat-worker live proxy
+"${compose[@]}" up -d web admin space worker beat-worker live proxy
 
 echo "Waiting for the instance API on the web and API ports..."
 ready=0
@@ -335,12 +348,33 @@ done
 
 if [[ "$ready" -ne 1 ]]; then
   echo "API did not become ready. Recent proxy and API logs:" >&2
-  sudo docker compose logs --tail 40 proxy api >&2 || true
+  "${compose[@]}" logs --tail 40 proxy api >&2 || true
   exit 1
 fi
 
 curl -fsS --max-time 10 -o /dev/null "http://127.0.0.1:${WEB_PORT}/"
 curl -fsS --max-time 10 -o /dev/null "http://127.0.0.1:${ADMIN_PORT}/god-mode/"
+if [[ -n "$PUBLIC_HTTPS_URL" ]]; then
+  echo "Checking the HTTPS site and its instance API..."
+  public_host="${PUBLIC_HTTPS_URL#https://}"
+  https_ready=0
+  for _ in $(seq 1 30); do
+    if curl -fsS --max-time 5 --resolve "${public_host}:443:127.0.0.1" "$PUBLIC_HTTPS_URL/" >/dev/null 2>&1 &&
+       curl -fsS --max-time 5 --resolve "${public_host}:443:127.0.0.1" "$PUBLIC_HTTPS_URL/api/instances/" >/dev/null 2>&1; then
+      https_ready=1
+      break
+    fi
+    sleep 2
+  done
+  if [[ "$https_ready" -ne 1 ]]; then
+    echo "HTTPS failed its checks. Recent proxy logs:" >&2
+    "${compose[@]}" logs --tail 40 proxy >&2 || true
+    exit 1
+  fi
+  WEB_URL="$PUBLIC_HTTPS_URL"
+  ADMIN_URL="$PUBLIC_HTTPS_URL"
+  API_URL="$PUBLIC_HTTPS_URL"
+fi
 echo "Plane is up."
 echo "  App:   ${WEB_URL}/"
 echo "  Admin: ${ADMIN_URL}/god-mode/"

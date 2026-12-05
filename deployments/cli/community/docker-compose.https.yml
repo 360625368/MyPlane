@@ -1,0 +1,18 @@
+# Use after the production override. Paths are relative to the root Compose file.
+services:
+  proxy:
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - "./Caddyfile.https:/etc/caddy/Caddyfile:ro"
+      - "plane_tls_data:/data"
+      - "plane_tls_config:/config"
+
+volumes:
+  plane_tls_data:
+    external: true
+    name: ${PLANE_TLS_DATA_VOLUME:-plane_plane_tls_data}
+  plane_tls_config:
+    external: true
+    name: ${PLANE_TLS_CONFIG_VOLUME:-plane_plane_tls_config}
