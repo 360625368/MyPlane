@@ -204,6 +204,10 @@ for path, mapping in updates.items():
     upsert(path, mapping)
 PY
 
+# Keep RabbitMQ's publisher threshold separate from its container memory limit.
+printf '%s\n' 'vm_memory_high_watermark.absolute = 256MiB' > rabbitmq.production.conf
+chmod 644 rabbitmq.production.conf
+
 cat > docker-compose.override.yml << EOF
 services:
   api:
@@ -294,8 +298,8 @@ services:
         limits:
           memory: 96M
   plane-mq:
-    environment:
-      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "-rabbit total_memory_available_override_value 268435456"
+    volumes:
+      - "./rabbitmq.production.conf:/etc/rabbitmq/conf.d/90-plane-memory.conf:ro"
     deploy:
       resources:
         limits:
