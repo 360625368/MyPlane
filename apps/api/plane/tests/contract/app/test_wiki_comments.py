@@ -220,7 +220,8 @@ def test_wiki_permissions_hide_system_bots(api_client, discussion):
 @pytest.mark.contract
 @pytest.mark.django_db
 def test_wiki_drop_reorders_equal_sort_values_and_rejects_cycles(api_client, discussion):
-    file, (owner, *_), _ = discussion
+    file, _, _ = discussion
+    owner = file.workspace.owner
     api_client.force_authenticate(user=owner)
     root = file.parent
     folder = WikiNode.objects.create(

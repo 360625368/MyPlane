@@ -114,7 +114,8 @@ def _can_target_root(node, user):
 
 
 def _serialize_node(node, user, access):
-    creator = _is_creator(node, user)
+    navigation_only = not can_view(access)
+    creator = not navigation_only and _is_creator(node, user)
     return {
         "id": str(node.id),
         "parent_id": str(node.parent_id) if node.parent_id else None,
@@ -122,8 +123,9 @@ def _serialize_node(node, user, access):
         "node_type": node.node_type,
         "is_root": node.is_root,
         "sort_order": node.sort_order,
-        "owned_by": str(node.owned_by_id) if node.owned_by_id else None,
-        "access": access,
+        "owned_by": str(node.owned_by_id) if node.owned_by_id and not navigation_only else None,
+        "access": VISIBLE if navigation_only else access,
+        "navigation_only": navigation_only,
         "is_creator": creator,
         "can_delete": creator and not node.is_root,
         "can_manage_access": creator and not node.is_root,
@@ -135,11 +137,11 @@ def _serialize_node(node, user, access):
             and not node.archived_at
             and _can_target_root(node, user)
         ),
-        "is_locked": node.is_locked,
-        "archived_at": node.archived_at,
-        "logo_props": node.logo_props,
-        "color": node.color,
-        "view_props": node.view_props,
+        "is_locked": False if navigation_only else node.is_locked,
+        "archived_at": None if navigation_only else node.archived_at,
+        "logo_props": {} if navigation_only else node.logo_props,
+        "color": "" if navigation_only else node.color,
+        "view_props": {} if navigation_only else node.view_props,
         "can_edit_body": creator and node.node_type == WikiNode.FILE and not node.is_locked and not node.archived_at,
     }
 
@@ -151,7 +153,7 @@ def _as_uuid(value):
         return None
 
 
-def _visible_node(workspace, user, node_id):
+def _visible_node(workspace, user, node_id, *, include_navigation=False):
     node_id = _as_uuid(node_id)
     nodes_by_id = _load_nodes(workspace)
     node = nodes_by_id.get(node_id) if node_id else None
@@ -160,13 +162,12 @@ def _visible_node(workspace, user, node_id):
     explicit = _explicit_map(workspace)
     access = effective_access(node, user.id, nodes_by_id, explicit)
     if not can_view(access):
-        if node.node_type != WikiNode.FOLDER:
+        if not include_navigation or node.node_type != WikiNode.FOLDER:
             return None, None, None, None
         accesses = {item.id: effective_access(item, user.id, nodes_by_id, explicit) for item in nodes_by_id.values()}
         # Navigation visibility must never become an inherited grant.
         if node.id not in navigation_ancestor_ids(nodes_by_id, accesses):
             return None, None, None, None
-        access = VISIBLE
     return node, access, nodes_by_id, explicit
 
 
@@ -255,7 +256,6 @@ class WikiNodeEndpoint(BaseAPIView):
                 if not can_view(access):
                     if node.node_type != WikiNode.FOLDER or node.id not in ancestors:
                         continue
-                    access = VISIBLE
                 if archived_only:
                     if node.archived_at is None:
                         continue
@@ -265,7 +265,7 @@ class WikiNodeEndpoint(BaseAPIView):
             visible.sort(key=lambda item: (item["sort_order"], item["name"]))
             return Response(visible, status=status.HTTP_200_OK)
 
-        node, access, nodes_by_id, explicit = _visible_node(workspace, request.user, node_id)
+        node, access, nodes_by_id, explicit = _visible_node(workspace, request.user, node_id, include_navigation=True)
         if node is None:
             return _not_found()
         if node.node_type == WikiNode.FILE:
@@ -279,7 +279,7 @@ class WikiNodeEndpoint(BaseAPIView):
             and _can_target_root(parent, request.user)
             and can_create_child(effective_access(parent, request.user.id, nodes_by_id, explicit))
         )
-        if can_view(effective_access(node, request.user.id, nodes_by_id, explicit)):
+        if can_view(access):
             payload["description_html"] = node.description_html
             payload["description_json"] = node.description_json
         return Response(payload, status=status.HTTP_200_OK)

@@ -199,10 +199,13 @@ class TestWikiNodes:
         hidden = session_client.get(f"/api/workspaces/{workspace.slug}/wiki/nodes/{child.data['id']}/")
         assert hidden.status_code == status.HTTP_404_NOT_FOUND
 
-    @pytest.mark.parametrize("parent_access", ["visible", "invisible"])
-    @pytest.mark.parametrize("child_access", ["visible", "editable"])
+    @pytest.mark.parametrize(
+        ("parent_access", "child_access"),
+        [("invisible", "editable"), ("visible", "editable"), ("editable", "invisible")],
+    )
+    @pytest.mark.parametrize("token_api", [False, True], ids=["web", "token"])
     def test_child_grants_override_parent_without_widening_siblings(
-        self, session_client, workspace, create_user, parent_access, child_access
+        self, session_client, workspace, create_user, parent_access, child_access, token_api
     ):
         other = _member(workspace, 15)
         owner = create_user
@@ -215,6 +218,9 @@ class TestWikiNodes:
         nested = session_client.post(
             base, {"parent_id": parent["id"], "name": "Nested", "node_type": "folder"}, format="json"
         ).data
+        WikiNode.objects.filter(id__in=[parent["id"], nested["id"]]).update(
+            description_html="<p>Folder body</p>", description_json={"type": "doc"}, logo_props={"name": "private"}
+        )
         children = [
             session_client.post(
                 base, {"parent_id": nested["id"], "name": name, "node_type": "file"}, format="json"
@@ -235,28 +241,54 @@ class TestWikiNodes:
             == status.HTTP_200_OK
         )
 
-        session_client.force_authenticate(user=other)
-        listing = session_client.get(base)
+        reader = APIClient()
+        read_base = base
+        if token_api:
+            token = APIToken.objects.create(user=other, label="Wiki access test", token=uuid.uuid4().hex)
+            reader.credentials(HTTP_X_API_KEY=token.token)
+            read_base = base.replace("/api/", "/api/v1/", 1)
+        else:
+            reader.force_authenticate(user=other)
+        listing = reader.get(read_base)
         by_id = {node["id"]: node for node in listing.data}
-        assert by_id[child["id"]]["access"] == child_access
+        assert (child["id"] in by_id) == (child_access != "invisible")
         for folder in [parent, nested]:
-            assert by_id[folder["id"]]["access"] == "visible"
-            assert by_id[folder["id"]]["can_create_child"] is False
-            assert session_client.get(base + folder["id"] + "/").status_code == status.HTTP_200_OK
-            assert (
-                session_client.post(
-                    base, {"parent_id": folder["id"], "name": "Denied", "node_type": "file"}, format="json"
-                ).status_code
-                == status.HTTP_400_BAD_REQUEST
-            )
-        assert (children[1]["id"] in by_id) == (parent_access == "visible")
-        sibling_response = session_client.get(base + children[1]["id"] + "/")
-        assert sibling_response.status_code == (200 if parent_access == "visible" else 404)
-        detail = session_client.get(base + child["id"] + "/")
-        assert detail.status_code == status.HTTP_200_OK
-        assert detail.data["access"] == child_access
-        change = session_client.post(base + child["id"] + "/changes/", {}, format="json")
-        assert change.status_code == (201 if child_access == "editable" else 403)
+            folder_url = read_base + folder["id"] + "/"
+            detail = reader.get(folder_url)
+            assert detail.status_code == 200
+            assert detail.data["name"] == folder["name"]
+            assert detail.data["navigation_only"] == (parent_access == "invisible")
+            assert by_id[folder["id"]]["can_create_child"] == (parent_access == "editable")
+            if parent_access == "invisible":
+                assert "description_html" not in detail.data
+                assert "description_json" not in detail.data
+                assert detail.data["owned_by"] is None
+                assert detail.data["logo_props"] == {}
+                assert reader.patch(folder_url, {"name": "Denied"}, format="json").status_code == 404
+                assert reader.delete(folder_url).status_code == 404
+                assert reader.get(folder_url + "access/").status_code == 404
+                assert reader.post(folder_url + "state/", {"archived": True}, format="json").status_code == 404
+                assert (
+                    reader.post(
+                        read_base, {"parent_id": folder["id"], "name": "Denied", "node_type": "file"}, format="json"
+                    ).status_code
+                    == 404
+                )
+            else:
+                assert detail.data["description_html"] == "<p>Folder body</p>"
+        sibling_url = read_base + children[1]["id"] + "/"
+        assert (children[1]["id"] in by_id) == (parent_access != "invisible")
+        assert reader.get(sibling_url).status_code == (404 if parent_access == "invisible" else 200)
+        if parent_access == "visible":
+            assert reader.post(sibling_url + "changes/", {}, format="json").status_code == 403
+        child_url = read_base + child["id"] + "/"
+        detail = reader.get(child_url)
+        assert detail.status_code == (200 if child_access == "editable" else 404)
+        if child_access == "editable":
+            assert detail.data["access"] == child_access
+        assert reader.post(child_url + "changes/", {}, format="json").status_code == (
+            201 if child_access == "editable" else 404
+        )
 
         session_client.force_authenticate(user=owner)
         assert (
@@ -265,10 +297,9 @@ class TestWikiNodes:
             ).status_code
             == status.HTTP_200_OK
         )
-        session_client.force_authenticate(user=other)
-        listing = {node["id"]: node for node in session_client.get(base).data}
-        assert (parent["id"] in listing) == (parent_access == "visible")
-        assert (child["id"] in listing) == (parent_access == "visible")
+        listing = {node["id"]: node for node in reader.get(read_base).data}
+        assert (parent["id"] in listing) == (parent_access != "invisible")
+        assert (child["id"] in listing) == (parent_access != "invisible")
 
     def test_only_the_creator_can_delete_or_change_access(self, session_client, workspace, create_user):
         other = _member(workspace, 15)
