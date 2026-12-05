@@ -27,6 +27,7 @@ import {
   ArrowCollapseOutline,
   ArrowExpandOutline,
   ChevronDownOutline,
+  DeleteOutline,
   FileOutline,
   FolderOutline,
 } from "@makeplane/propel/icons";
@@ -570,28 +571,47 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
               ))}
             </div>
           ) : showTrash ? (
-            <div className="flex flex-col gap-2">
-              {trash.length === 0 && (
+            trash.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-subtle px-3 py-6 text-center">
+                <span className="grid size-9 place-items-center rounded-lg bg-layer-1" aria-hidden>
+                  <Icon icon={DeleteOutline} tint="secondary" />
+                </span>
                 <p className="text-body-sm-regular text-tertiary">{t("workspace_wiki.no_trash")}</p>
-              )}
-              {trash.map((node) => (
-                <div key={node.id} className="flex items-center justify-between gap-2">
-                  <span className="truncate text-body-sm-regular">{node.name}</span>
-                  <button
-                    type="button"
-                    className="text-caption-sm-medium"
-                    onClick={() =>
-                      void run(async () => {
-                        await wikiService.restore(workspaceSlug, node.id);
-                        setTrash(await wikiService.trash(workspaceSlug));
-                      })
-                    }
+              </div>
+            ) : (
+              <ul className="flex flex-col gap-1">
+                {trash.map((node) => (
+                  <li
+                    key={node.id}
+                    className="flex min-w-0 items-center gap-2 rounded-lg border border-subtle bg-layer-1 p-1.5 hover:bg-layer-1-hover"
                   >
-                    {t("workspace_wiki.restore")}
-                  </button>
-                </div>
-              ))}
-            </div>
+                    <span
+                      className="grid size-7 shrink-0 place-items-center rounded-md border border-subtle"
+                      aria-hidden
+                    >
+                      <Icon icon={node.node_type === "folder" ? FolderOutline : FileOutline} tint="secondary" />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-body-sm-medium" title={node.name}>
+                      {node.name}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      stretch="auto"
+                      className="shrink-0"
+                      label={t("workspace_wiki.restore")}
+                      onClick={() =>
+                        void run(async () => {
+                          await wikiService.restore(workspaceSlug, node.id);
+                          setTrash(await wikiService.trash(workspaceSlug));
+                        })
+                      }
+                    />
+                  </li>
+                ))}
+              </ul>
+            )
           ) : (
             root && <div className="flex flex-col gap-px">{childrenOf(root.id).map(renderNode)}</div>
           )}

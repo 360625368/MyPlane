@@ -5,16 +5,13 @@ import { MemoryRouter } from "react-router";
 import { expect, it, vi } from "vitest";
 import { WikiExplorer } from "./wiki-explorer";
 
-const { list } = vi.hoisted(() => ({ list: vi.fn() }));
+const { list, restore, trash } = vi.hoisted(() => ({ list: vi.fn(), restore: vi.fn(), trash: vi.fn() }));
 vi.mock("@/services/wiki.service", () => ({
   WikiService: class {
     list = list;
+    restore = restore;
+    trash = trash;
   },
-}));
-vi.mock("@makeplane/propel/components/tabs", () => ({
-  Tabs: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  TabsList: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  Tab: () => null,
 }));
 vi.mock("@plane/i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("@plane/blocks/emoji-icon-picker", () => ({ Logo: () => null }));
@@ -57,4 +54,25 @@ it("starts collapsed and supports expanding and collapsing every level", async (
   await userEvent.click(sidebar.getByRole("button", { name: "Folder" }));
   expect(sidebar.getByRole("button", { name: "Nested" }).getAttribute("aria-expanded")).toBe("false");
   expect(sidebar.queryByText("Document")).toBeNull();
+});
+
+it("shows the full name of a deleted file and displays the empty state after restoring it", async () => {
+  const name = "strategies/archived-examples/a-long-document-name.md";
+  list.mockResolvedValue([{ id: "root", name: "Wiki", node_type: "folder", is_root: true }]);
+  trash.mockResolvedValueOnce([{ id: "file", name, node_type: "file" }]).mockResolvedValueOnce([]);
+  restore.mockResolvedValue(undefined);
+  render(
+    <MemoryRouter>
+      <WikiExplorer workspaceSlug="team" />
+    </MemoryRouter>
+  );
+
+  const sidebar = within(screen.getByRole("complementary"));
+  await userEvent.click(sidebar.getByRole("tab", { name: "workspace_wiki.trash" }));
+  const row = await sidebar.findByRole("listitem");
+  expect(within(row).getByTitle(name).textContent).toBe(name);
+  await userEvent.click(within(row).getByRole("button", { name: "workspace_wiki.restore" }));
+  expect(restore).toHaveBeenCalledWith("team", "file");
+  expect(await sidebar.findByText("workspace_wiki.no_trash")).toBeTruthy();
+  expect(sidebar.queryByRole("listitem")).toBeNull();
 });
