@@ -4,6 +4,7 @@
  * See the LICENSE file for details.
  */
 
+import { isAxiosError } from "axios";
 // types
 import { API_BASE_URL } from "@plane/constants";
 import type { IInstanceInfo } from "@plane/types";
@@ -25,10 +26,24 @@ export class InstanceService extends APIService {
   }
 
   async getInstanceInfo(): Promise<IInstanceInfo> {
-    return this.get("/api/instances/")
-      .then((response) => response.data)
-      .catch((error) => {
-        throw error;
-      });
+    const deadline = Date.now() + 75_000;
+    while (true) {
+      try {
+        const response = await this.get("/api/instances/", {}, { timeout: 5_000 });
+        return response.data;
+      } catch (error) {
+        // The production proxy can briefly return 502 while the API container starts.
+        if (!isAxiosError(error)) throw error;
+        const status = error.response?.status;
+        const temporary =
+          status === 502 ||
+          status === 503 ||
+          status === 504 ||
+          error.code === "ERR_NETWORK" ||
+          error.code === "ECONNABORTED";
+        if (!temporary || Date.now() + 5_000 >= deadline) throw error;
+        await new Promise<void>((resolve) => setTimeout(resolve, 5_000));
+      }
+    }
   }
 }

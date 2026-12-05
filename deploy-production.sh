@@ -304,12 +304,29 @@ fi
 sudo docker compose up -d plane-db plane-redis plane-mq plane-minio
 # Initialize/update the schema on this server's database only.
 sudo docker compose run --rm --no-deps -T migrator </dev/null
-sudo docker compose up -d web admin space api worker beat-worker live proxy
+sudo docker compose up -d api
+echo "Waiting for the API container before starting web and proxy..."
+api_ready=0
+for _ in $(seq 1 60); do
+  if sudo docker compose exec -T api python -c 'import os, urllib.request; urllib.request.urlopen("http://127.0.0.1:" + os.getenv("PORT", "8000") + "/api/instances/", timeout=3).close()' </dev/null >/dev/null 2>&1; then
+    api_ready=1
+    break
+  fi
+  sleep 2
+done
+if [[ "$api_ready" -ne 1 ]]; then
+  echo "API did not become ready inside its container:" >&2
+  sudo docker compose logs --tail 40 api >&2 || true
+  exit 1
+fi
 
-echo "Waiting for the API on port ${API_PORT}..."
+sudo docker compose up -d web admin space worker beat-worker live proxy
+
+echo "Waiting for the instance API on the web and API ports..."
 ready=0
 for _ in $(seq 1 60); do
-  if curl -fsS --max-time 5 "http://127.0.0.1:${API_PORT}/api/instances/" >/dev/null; then
+  if curl -fsS --max-time 5 "http://127.0.0.1:${WEB_PORT}/api/instances/" >/dev/null 2>&1 &&
+     curl -fsS --max-time 5 "http://127.0.0.1:${API_PORT}/api/instances/" >/dev/null 2>&1; then
     ready=1
     break
   fi
