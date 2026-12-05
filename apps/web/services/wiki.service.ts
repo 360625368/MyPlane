@@ -128,6 +128,12 @@ export class WikiService extends APIService {
       });
   }
 
+  async permanentlyDelete(workspaceSlug: string, nodeId: string): Promise<void> {
+    await this.delete(`/api/workspaces/${workspaceSlug}/wiki/trash/${nodeId}/`).catch((error) => {
+      throw error?.response?.data;
+    });
+  }
+
   async trash(workspaceSlug: string): Promise<TWikiTrashNode[]> {
     return this.get(`/api/workspaces/${workspaceSlug}/wiki/trash/`)
       .then((response) => response?.data)

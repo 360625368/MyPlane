@@ -9,7 +9,7 @@ import pytest
 from django.utils import timezone
 from rest_framework import status
 
-from plane.db.models import Notification, User, WikiNodeVersion, WorkspaceMember
+from plane.db.models import Notification, User, WikiNode, WikiNodeVersion, WorkspaceMember
 from plane.utils.wiki_access import EDITABLE, INVISIBLE, VISIBLE, resolve_access
 
 
@@ -305,6 +305,37 @@ class TestWikiNodes:
         restored = session_client.post(f"/api/workspaces/{workspace.slug}/wiki/nodes/{node['id']}/restore/")
         assert restored.status_code == status.HTTP_200_OK
         assert restored.data["name"] == "Published"
+
+    def test_permanent_delete_requires_trashed_nodes_and_removes_the_folder_tree(
+        self, session_client, workspace, create_user
+    ):
+        WorkspaceMember.objects.filter(workspace=workspace, member=create_user).update(role=15)
+        root = WikiNode.objects.get(id=_root_id(session_client, workspace))
+        folder = WikiNode.objects.create(
+            workspace=workspace, parent=root, owned_by=create_user, name="Folder", node_type=WikiNode.FOLDER
+        )
+        child = WikiNode.objects.create(
+            workspace=workspace, parent=folder, owned_by=create_user, name="Draft", node_type=WikiNode.FILE
+        )
+        url = f"/api/workspaces/{workspace.slug}/wiki/trash/{folder.id}/"
+        assert session_client.delete(url).status_code == status.HTTP_404_NOT_FOUND
+
+        WikiNode.objects.filter(id=folder.id).delete()
+        assert session_client.delete(url).status_code == status.HTTP_409_CONFLICT
+
+        WikiNode.objects.filter(id=child.id).delete()
+        other = _member(workspace, 15)
+        session_client.force_authenticate(user=other)
+        assert session_client.delete(url).status_code == status.HTTP_404_NOT_FOUND
+
+        session_client.force_authenticate(user=create_user)
+        WikiNode.all_objects.filter(id=child.id).update(owned_by=other)
+        assert session_client.delete(url).data["error"] == "folder_has_other_creators"
+        WikiNode.all_objects.filter(id=child.id).update(owned_by=create_user)
+        assert session_client.delete(url).status_code == status.HTTP_204_NO_CONTENT
+        assert not WikiNode.all_objects.filter(id__in=[folder.id, child.id]).exists()
+        restore_url = f"/api/workspaces/{workspace.slug}/wiki/nodes/{folder.id}/restore/"
+        assert session_client.post(restore_url).status_code == status.HTTP_404_NOT_FOUND
 
 
 def _age_latest_version(node_id):

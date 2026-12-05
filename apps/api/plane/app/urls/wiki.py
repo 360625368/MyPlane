@@ -8,6 +8,7 @@ from plane.app.views.wiki.changes import WikiChangeRequestDetailEndpoint, WikiCh
 from plane.app.views.wiki.base import (
     WikiNodeAccessEndpoint,
     WikiNodeEndpoint,
+    WikiNodePermanentDeleteEndpoint,
     WikiNodeRestoreEndpoint,
     WikiTrashEndpoint,
 )
@@ -38,6 +39,11 @@ urlpatterns = [
         "workspaces/<str:slug>/wiki/nodes/<uuid:node_id>/restore/",
         WikiNodeRestoreEndpoint.as_view(),
         name="wiki-node-restore",
+    ),
+    path(
+        "workspaces/<str:slug>/wiki/trash/<uuid:node_id>/",
+        WikiNodePermanentDeleteEndpoint.as_view(),
+        name="wiki-node-permanent-delete",
     ),
     path("workspaces/<str:slug>/wiki/trash/", WikiTrashEndpoint.as_view(), name="wiki-trash"),
     path("workspaces/<str:slug>/wiki/search/", WikiSearchEndpoint.as_view(), name="wiki-search"),

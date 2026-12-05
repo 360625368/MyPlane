@@ -57,6 +57,7 @@ type Props = {
 type TWikiExplorerTab = "wiki" | "trash" | "archive" | "recent";
 
 const ERROR_KEYS: Record<string, TTranslationKeys> = {
+  folder_has_active_nodes: "workspace_wiki.permanent_delete_active_nodes",
   folder_has_other_creators: "workspace_wiki.delete_blocked",
   invalid_parent: "workspace_wiki.invalid_parent",
   cannot_elevate: "workspace_wiki.cannot_elevate",
@@ -240,6 +241,14 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
       if (open) next.add(id);
       else next.delete(id);
       return next;
+    });
+  };
+
+  const permanentlyDeleteNode = (node: TWikiTrashNode) => {
+    if (!window.confirm(t("workspace_wiki.permanent_delete_confirmation", { name: node.name }))) return;
+    void run(async () => {
+      await wikiService.permanentlyDelete(workspaceSlug, node.id);
+      setTrash(await wikiService.trash(workspaceSlug));
     });
   };
 
@@ -595,20 +604,29 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
                     <span className="min-w-0 flex-1 truncate text-body-sm-medium" title={node.name}>
                       {node.name}
                     </span>
-                    <IconButton
-                      variant="ghost"
-                      size="sm"
-                      className="shrink-0"
-                      aria-label={t("workspace_wiki.restore")}
-                      showTooltip
-                      icon={<Icon icon={RestoreOutline} />}
-                      onClick={() =>
-                        void run(async () => {
-                          await wikiService.restore(workspaceSlug, node.id);
-                          setTrash(await wikiService.trash(workspaceSlug));
-                        })
-                      }
-                    />
+                    <div className="flex shrink-0 items-center gap-1">
+                      <IconButton
+                        variant="ghost"
+                        size="sm"
+                        aria-label={t("workspace_wiki.restore")}
+                        showTooltip
+                        icon={<Icon icon={RestoreOutline} />}
+                        onClick={() =>
+                          void run(async () => {
+                            await wikiService.restore(workspaceSlug, node.id);
+                            setTrash(await wikiService.trash(workspaceSlug));
+                          })
+                        }
+                      />
+                      <IconButton
+                        variant="ghost"
+                        size="sm"
+                        aria-label={t("workspace_wiki.permanent_delete")}
+                        showTooltip
+                        icon={<Icon icon={DeleteOutline} tint="danger" />}
+                        onClick={() => permanentlyDeleteNode(node)}
+                      />
+                    </div>
                   </li>
                 ))}
               </ul>

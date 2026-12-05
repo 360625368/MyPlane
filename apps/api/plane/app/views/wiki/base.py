@@ -389,10 +389,12 @@ class WikiNodeEndpoint(BaseAPIView):
 class WikiNodeRestoreEndpoint(BaseAPIView):
     permission_classes = [WikiMemberPermission]
 
+    @transaction.atomic
     def post(self, request, slug, node_id):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
+        Workspace.objects.select_for_update().get(id=workspace.id)
         node = WikiNode.all_objects.filter(workspace=workspace, id=node_id, deleted_at__isnull=False).first()
         if node is None or node.is_root or not _is_creator(node, request.user):
             return _not_found()
@@ -405,6 +407,34 @@ class WikiNodeRestoreEndpoint(BaseAPIView):
         node.deleted_at = None
         node.save(update_fields=["deleted_at", "updated_at"])
         return Response(_serialize_node(node, request.user, EDITABLE), status=status.HTTP_200_OK)
+
+
+class WikiNodePermanentDeleteEndpoint(BaseAPIView):
+    permission_classes = [WikiMemberPermission]
+
+    @transaction.atomic
+    def delete(self, request, slug, node_id):
+        workspace, error = _workspace_or_404(slug)
+        if error:
+            return error
+        Workspace.objects.select_for_update().get(id=workspace.id)
+        nodes = WikiNode.all_objects.filter(workspace=workspace)
+        node = nodes.filter(id=node_id, is_root=False, deleted_at__isnull=False).first()
+        if node is None or not _is_creator(node, request.user):
+            return _not_found()
+
+        if node.node_type == WikiNode.FOLDER:
+            nodes_by_id = {item.id: item for item in nodes}
+            descendants = [nodes_by_id[item_id] for item_id in _descendant_ids(node.id, nodes_by_id)]
+            if any(not item.deleted_at for item in descendants):
+                return Response({"error": "folder_has_active_nodes"}, status=status.HTTP_409_CONFLICT)
+            if not is_wiki_admin(workspace.id, request.user.id) and any(
+                item.owned_by_id != request.user.id for item in descendants
+            ):
+                return Response({"error": "folder_has_other_creators"}, status=status.HTTP_400_BAD_REQUEST)
+
+        node.delete(soft=False)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class WikiTrashEndpoint(BaseAPIView):

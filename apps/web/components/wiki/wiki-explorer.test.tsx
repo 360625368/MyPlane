@@ -5,10 +5,22 @@ import { MemoryRouter } from "react-router";
 import { expect, it, vi } from "vitest";
 import { WikiExplorer } from "./wiki-explorer";
 
-const { list, restore, trash } = vi.hoisted(() => ({ list: vi.fn(), restore: vi.fn(), trash: vi.fn() }));
+// jsdom omits the Web Animations API used by the scroll area.
+if (!Element.prototype.getAnimations) {
+  // oxlint-disable-next-line no-extend-native
+  Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [] });
+}
+
+const { list, permanentlyDelete, restore, trash } = vi.hoisted(() => ({
+  list: vi.fn(),
+  permanentlyDelete: vi.fn(),
+  restore: vi.fn(),
+  trash: vi.fn(),
+}));
 vi.mock("@/services/wiki.service", () => ({
   WikiService: class {
     list = list;
+    permanentlyDelete = permanentlyDelete;
     restore = restore;
     trash = trash;
   },
@@ -77,4 +89,29 @@ it("shows the full name of a deleted file and displays the empty state after res
   expect(restore).toHaveBeenCalledWith("team", "file");
   expect(await sidebar.findByText("workspace_wiki.no_trash")).toBeTruthy();
   expect(sidebar.queryByRole("listitem")).toBeNull();
+});
+
+it("only permanently deletes a trashed item after confirmation", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  try {
+    list.mockResolvedValue([{ id: "root", name: "Wiki", node_type: "folder", is_root: true }]);
+    trash.mockResolvedValueOnce([{ id: "file", name: "Draft", node_type: "file" }]).mockResolvedValueOnce([]);
+    permanentlyDelete.mockResolvedValue(undefined);
+    render(
+      <MemoryRouter>
+        <WikiExplorer workspaceSlug="team" />
+      </MemoryRouter>
+    );
+
+    const sidebar = within(screen.getByRole("complementary"));
+    await userEvent.click(sidebar.getByRole("tab", { name: "workspace_wiki.trash" }));
+    const button = await sidebar.findByRole("button", { name: "workspace_wiki.permanent_delete" });
+    await userEvent.click(button);
+    expect(permanentlyDelete).not.toHaveBeenCalled();
+    await userEvent.click(button);
+    expect(permanentlyDelete).toHaveBeenCalledWith("team", "file");
+    expect(await sidebar.findByText("workspace_wiki.no_trash")).toBeTruthy();
+  } finally {
+    confirm.mockRestore();
+  }
 });
