@@ -71,7 +71,9 @@ it("shows the full name of a deleted file and displays the empty state after res
   await userEvent.click(sidebar.getByRole("tab", { name: "workspace_wiki.trash" }));
   const row = await sidebar.findByRole("listitem");
   expect(within(row).getByTitle(name).textContent).toBe(name);
-  await userEvent.click(within(row).getByRole("button", { name: "workspace_wiki.restore" }));
+  const restoreButton = within(row).getByRole("button", { name: "workspace_wiki.restore" });
+  expect(restoreButton.textContent).toBe("");
+  await userEvent.click(restoreButton);
   expect(restore).toHaveBeenCalledWith("team", "file");
   expect(await sidebar.findByText("workspace_wiki.no_trash")).toBeTruthy();
   expect(sidebar.queryByRole("listitem")).toBeNull();

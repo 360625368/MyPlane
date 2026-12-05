@@ -30,6 +30,7 @@ import {
   DeleteOutline,
   FileOutline,
   FolderOutline,
+  RestoreOutline,
 } from "@makeplane/propel/icons";
 import { Logo } from "@plane/blocks/emoji-icon-picker";
 import { useTranslation } from "@plane/i18n";
@@ -594,13 +595,13 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
                     <span className="min-w-0 flex-1 truncate text-body-sm-medium" title={node.name}>
                       {node.name}
                     </span>
-                    <Button
-                      type="button"
-                      variant="secondary"
+                    <IconButton
+                      variant="ghost"
                       size="sm"
-                      stretch="auto"
                       className="shrink-0"
-                      label={t("workspace_wiki.restore")}
+                      aria-label={t("workspace_wiki.restore")}
+                      showTooltip
+                      icon={<Icon icon={RestoreOutline} />}
                       onClick={() =>
                         void run(async () => {
                           await wikiService.restore(workspaceSlug, node.id);
