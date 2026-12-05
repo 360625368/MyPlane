@@ -220,7 +220,9 @@ export function WikiFileActions(props: Props) {
             />
           )}
           <MenuItem label={t("workspace_wiki.versions")} icon={<Icon icon={HistoryOutline} />} onClick={onVersions} />
-          <MenuItem label={t("workspace_wiki.duplicate")} icon={<Icon icon={CopyOutline} />} onClick={onDuplicate} />
+          {node.can_duplicate && (
+            <MenuItem label={t("workspace_wiki.duplicate")} icon={<Icon icon={CopyOutline} />} onClick={onDuplicate} />
+          )}
           {node.is_creator && (
             <MenuItem
               label={node.archived_at ? t("workspace_wiki.unarchive") : t("workspace_wiki.archive")}

@@ -8,8 +8,10 @@ from datetime import timedelta
 import pytest
 from django.utils import timezone
 from rest_framework import status
+from rest_framework.test import APIClient
 
-from plane.db.models import Notification, User, WikiNode, WikiNodeVersion, WorkspaceMember
+from plane.app.views.wiki.base import ensure_wiki_root
+from plane.db.models import APIToken, Notification, User, WikiNode, WikiNodeVersion, WorkspaceMember
 from plane.utils.wiki_access import EDITABLE, INVISIBLE, VISIBLE, resolve_access
 
 
@@ -88,6 +90,50 @@ def _root_id(client, workspace):
     listing = client.get(f"/api/workspaces/{workspace.slug}/wiki/nodes/")
     assert listing.status_code == status.HTTP_200_OK
     return next(node["id"] for node in listing.data if node["is_root"])
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("token_api", [False, True], ids=["web", "token"])
+@pytest.mark.parametrize("role", ["owner", "admin", "member", "guest"])
+def test_only_workspace_owner_can_create_copy_or_move_to_wiki_root(workspace, token_api, role):
+    user = workspace.owner if role == "owner" else _member(workspace, {"admin": 20, "member": 15, "guest": 5}[role])
+    client = APIClient()
+    if token_api:
+        token = APIToken.objects.create(user=user, label="Wiki root test", token=uuid.uuid4().hex)
+        client.credentials(HTTP_X_API_KEY=token.token)
+    else:
+        client.force_authenticate(user=user)
+
+    prefix = "/api/v1" if token_api else "/api"
+    url = f"{prefix}/workspaces/{workspace.slug}/wiki/nodes/"
+    root = ensure_wiki_root(workspace)
+    folder = WikiNode.objects.create(workspace=workspace, parent=root, owned_by=user, name="Folder", node_type="folder")
+    document = WikiNode.objects.create(
+        workspace=workspace, parent=folder, owned_by=user, name="Nested document", node_type="file"
+    )
+    top_level = WikiNode.objects.create(
+        workspace=workspace, parent=root, owned_by=user, name="Top-level document", node_type="file"
+    )
+    is_owner = role == "owner"
+    if role != "guest":
+        assert client.get(f"{url}{root.id}/").data["can_create_child"] is is_owner
+        assert client.get(f"{url}{top_level.id}/").data["can_duplicate"] is is_owner
+        assert client.get(f"{url}{document.id}/").data["can_duplicate"] is True
+        assert client.post(f"{url}{document.id}/duplicate/", {}, format="json").status_code == 201
+
+    expected_create = 201 if is_owner else 403
+    assert client.post(url, {"parent_id": root.id, "name": "New", "node_type": "file"}, format="json").status_code == (
+        expected_create
+    )
+    assert client.post(f"{url}{top_level.id}/duplicate/", {}, format="json").status_code == expected_create
+    assert (
+        client.post(f"{url}{document.id}/duplicate/", {"parent_id": root.id}, format="json").status_code
+        == expected_create
+    )
+    moved = client.patch(f"{url}{document.id}/", {"parent_id": root.id}, format="json")
+    assert moved.status_code == (200 if is_owner else 403)
+    document.refresh_from_db()
+    assert document.parent_id == (root.id if is_owner else folder.id)
 
 
 @pytest.mark.contract
@@ -462,7 +508,18 @@ class TestWikiDocument:
         session_client.force_authenticate(user=other)
         found = session_client.get(f"/api/workspaces/{workspace.slug}/wiki/search/?q=classified")
         assert node_id in {node["id"] for node in found.data}
-        copied = session_client.post(f"/api/workspaces/{workspace.slug}/wiki/nodes/{node_id}/duplicate/", format="json")
+        destination = WikiNode.objects.create(
+            workspace=workspace,
+            parent=ensure_wiki_root(workspace),
+            owned_by=other,
+            name="Copy destination",
+            node_type=WikiNode.FOLDER,
+        )
+        copied = session_client.post(
+            f"/api/workspaces/{workspace.slug}/wiki/nodes/{node_id}/duplicate/",
+            {"parent_id": str(destination.id)},
+            format="json",
+        )
         assert copied.status_code == status.HTTP_201_CREATED
         assert copied.data["is_creator"] is True
 

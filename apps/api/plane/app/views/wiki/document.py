@@ -23,6 +23,7 @@ from .base import (
     _workspace_or_404,
     effective_access,
     ensure_wiki_root,
+    _can_target_root,
 )
 
 
@@ -185,6 +186,8 @@ class WikiNodeDuplicateEndpoint(BaseAPIView):
             return _not_found()
         parent_id = request.data.get("parent_id") or node.parent_id
         parent, parent_access, _, _ = _visible_node(workspace, request.user, parent_id)
+        if parent is not None and not _can_target_root(parent, request.user):
+            return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
         if (
             parent is None
             or parent.node_type != WikiNode.FOLDER

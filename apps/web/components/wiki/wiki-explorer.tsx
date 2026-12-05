@@ -215,7 +215,7 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
   };
 
   const createNode = (nodeType: TWikiNodeType) => {
-    const parent = selected?.node_type === "folder" && selected.can_create_child ? selected : root;
+    const parent = selected?.node_type === "folder" && selected.can_create_child ? selected : undefined;
     if (!parent || !draftName.trim()) return;
     void run(async () => {
       await wikiService.create(workspaceSlug, { parent_id: parent.id, name: draftName.trim(), node_type: nodeType });

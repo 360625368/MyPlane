@@ -25,6 +25,7 @@ export type TWikiNode = {
   can_rename: boolean;
   can_move: boolean;
   can_create_child: boolean;
+  can_duplicate?: boolean;
   is_locked: boolean;
   archived_at: string | null;
   logo_props: Record<string, unknown>;

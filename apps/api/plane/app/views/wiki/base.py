@@ -109,6 +109,10 @@ def _is_creator(node, user):
     return (node.owned_by_id is not None and node.owned_by_id == user.id) or is_wiki_admin(node.workspace_id, user.id)
 
 
+def _can_target_root(node, user):
+    return not node.is_root or node.workspace.owner_id == user.id
+
+
 def _serialize_node(node, user, access):
     creator = _is_creator(node, user)
     return {
@@ -125,7 +129,12 @@ def _serialize_node(node, user, access):
         "can_manage_access": creator and not node.is_root,
         "can_rename": creator and not node.is_root,
         "can_move": creator and not node.is_root,
-        "can_create_child": node.node_type == WikiNode.FOLDER and can_create_child(access) and not node.archived_at,
+        "can_create_child": (
+            node.node_type == WikiNode.FOLDER
+            and can_create_child(access)
+            and not node.archived_at
+            and _can_target_root(node, user)
+        ),
         "is_locked": node.is_locked,
         "archived_at": node.archived_at,
         "logo_props": node.logo_props,
@@ -262,6 +271,14 @@ class WikiNodeEndpoint(BaseAPIView):
         if node.node_type == WikiNode.FILE:
             _remember_visit(workspace, request.user, node)
         payload = _serialize_node(node, request.user, access)
+        parent = nodes_by_id.get(node.parent_id)
+        payload["can_duplicate"] = (
+            node.node_type == WikiNode.FILE
+            and parent is not None
+            and not parent.archived_at
+            and _can_target_root(parent, request.user)
+            and can_create_child(effective_access(parent, request.user.id, nodes_by_id, explicit))
+        )
         if can_view(effective_access(node, request.user.id, nodes_by_id, explicit)):
             payload["description_html"] = node.description_html
             payload["description_json"] = node.description_json
@@ -281,6 +298,8 @@ class WikiNodeEndpoint(BaseAPIView):
         parent, parent_access, _, _ = _visible_node(workspace, request.user, parent_id)
         if parent is None:
             return _not_found()
+        if not _can_target_root(parent, request.user):
+            return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
         if parent.node_type != WikiNode.FOLDER or not can_create_child(parent_access):
             return Response({"error": "invalid_parent"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -317,6 +336,8 @@ class WikiNodeEndpoint(BaseAPIView):
             parent, parent_access, _, _ = _visible_node(workspace, request.user, request.data.get("parent_id"))
             if parent is None:
                 return _not_found()
+            if not _can_target_root(parent, request.user):
+                return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
             if (
                 parent.node_type != WikiNode.FOLDER
                 or parent.archived_at
