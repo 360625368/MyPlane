@@ -2,17 +2,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # See the LICENSE file for details.
 
+from django.db import transaction
 from rest_framework import status
 from rest_framework.response import Response
 
 from plane.app.views.base import BaseAPIView
-from plane.db.models import UserRecentVisit, WikiNode, WikiNodeVersion
+from plane.db.models import UserRecentVisit, WikiNode, WikiNodeVersion, Workspace
 from plane.utils.content_validator import validate_html_content
 from plane.utils.wiki_access import can_create_child, can_view
 from plane.utils.wiki_version import mark_conflicting_change_requests, record_wiki_version
 
 from .base import (
     WikiMemberPermission,
+    _can_publish_or_delete,
     _explicit_map,
     _is_creator,
     _load_nodes,
@@ -35,7 +37,7 @@ def _file_for_reading(workspace, user, node_id):
 
 
 def _creator_can_publish(node, user):
-    if not _is_creator(node, user):
+    if node.critical_signers or not _can_publish_or_delete(node, user):
         return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
     if node.is_locked:
         return Response({"error": "locked"}, status=status.HTTP_400_BAD_REQUEST)
@@ -47,10 +49,12 @@ def _creator_can_publish(node, user):
 class WikiNodeDescriptionEndpoint(BaseAPIView):
     permission_classes = [WikiMemberPermission]
 
+    @transaction.atomic
     def patch(self, request, slug, node_id):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
+        workspace = Workspace.objects.select_for_update().get(id=workspace.id)
         node, access, _, _ = _file_for_reading(workspace, request.user, node_id)
         if node is None:
             return _not_found()
@@ -113,10 +117,12 @@ class WikiNodeVersionEndpoint(BaseAPIView):
             status=status.HTTP_200_OK,
         )
 
+    @transaction.atomic
     def post(self, request, slug, node_id):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
+        workspace = Workspace.objects.select_for_update().get(id=workspace.id)
         node, access, _, _ = _file_for_reading(workspace, request.user, node_id)
         if node is None:
             return _not_found()
@@ -142,10 +148,12 @@ class WikiNodeVersionEndpoint(BaseAPIView):
 class WikiNodeStateEndpoint(BaseAPIView):
     permission_classes = [WikiMemberPermission]
 
+    @transaction.atomic
     def post(self, request, slug, node_id):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
+        workspace = Workspace.objects.select_for_update().get(id=workspace.id)
         node, access, _, _ = _visible_node(workspace, request.user, node_id)
         if node is None or node.is_root:
             return _not_found()
@@ -176,10 +184,12 @@ class WikiNodeStateEndpoint(BaseAPIView):
 class WikiNodeDuplicateEndpoint(BaseAPIView):
     permission_classes = [WikiMemberPermission]
 
+    @transaction.atomic
     def post(self, request, slug, node_id):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
+        workspace = Workspace.objects.select_for_update().get(id=workspace.id)
         ensure_wiki_root(workspace)
         node, _, _, _ = _file_for_reading(workspace, request.user, node_id)
         if node is None:

@@ -50,9 +50,9 @@ type Props = {
   reviewOpen: boolean;
   reviewRefresh: number;
   onReviewOpenChange: (open: boolean) => void;
-  onReviewCount: (count: number) => void;
   onBeforeMerge?: () => Promise<void>;
   onMerged: () => Promise<void>;
+  onDeleted: () => Promise<void>;
   onMergeSettled?: () => void;
   onActiveEditor?: (editor: EditorRefApi | null) => void;
 };
@@ -214,9 +214,9 @@ export function WikiChanges({
   reviewOpen,
   reviewRefresh,
   onReviewOpenChange,
-  onReviewCount,
   onBeforeMerge,
   onMerged,
+  onDeleted,
   onMergeSettled,
   onActiveEditor,
 }: Props) {
@@ -240,7 +240,10 @@ export function WikiChanges({
     setMessage("");
     pendingDraft.current = null;
   }
-  const canStart = node.access === "editable" && !node.is_creator && !node.is_locked && !node.archived_at;
+  const canReview = node.can_review ?? node.is_creator;
+  const canStart =
+    node.can_start_change ?? (node.access === "editable" && !node.is_creator && !node.is_locked && !node.archived_at);
+  const isOwn = (change: TWikiChange) => change.is_author ?? !node.is_creator;
 
   const load = async () => {
     const items = await wikiService.listChanges(workspaceSlug, node.id);
@@ -260,7 +263,7 @@ export function WikiChanges({
   }, [node.id, publishedHtml, workspaceSlug]);
 
   useEffect(() => {
-    if (!reviewOpen || !node.is_creator || reviewRefresh === 0) return;
+    if (!reviewOpen || !canReview || reviewRefresh === 0) return;
     let cancelled = false;
     void wikiService.listChanges(workspaceSlug, node.id).then((items) => {
       if (!cancelled) setChanges(items);
@@ -269,7 +272,7 @@ export function WikiChanges({
     return () => {
       cancelled = true;
     };
-  }, [node.id, node.is_creator, reviewOpen, reviewRefresh, workspaceSlug]);
+  }, [canReview, node.id, reviewOpen, reviewRefresh, workspaceSlug]);
 
   useEffect(
     () => () => {
@@ -278,32 +281,30 @@ export function WikiChanges({
     [node.id]
   );
 
-  const openChanges = changes.filter((change) => OPEN_STATUSES.has(change.status));
-  const active = openChanges.find((change) => change.id === selectedId) ?? openChanges[0];
-  const ownOpen = node.is_creator ? null : (openChanges[0] ?? null);
+  const openChanges = changes.filter((change) => isOwn(change) && OPEN_STATUSES.has(change.status));
+  const active =
+    openChanges.find((change) => change.id === selectedId) ??
+    openChanges.find((change) => !change.is_deletion) ??
+    openChanges[0];
+  const ownOpen = openChanges.find((change) => !change.is_deletion) ?? openChanges[0] ?? null;
 
   useEffect(() => {
-    if (node.is_creator) onActiveEditor?.(active?.can_edit ? draftEditor.editor : null);
-    else onActiveEditor?.(null);
+    onActiveEditor?.(suggestOpen && active?.can_edit ? draftEditor.editor : null);
     return () => onActiveEditor?.(null);
-  }, [active?.can_edit, draftEditor.editor, node.is_creator, onActiveEditor]);
+  }, [active?.can_edit, draftEditor.editor, onActiveEditor, suggestOpen]);
 
   useEffect(() => {
     onOwnOpenChange(ownOpen);
   }, [onOwnOpenChange, ownOpen]);
 
   useEffect(() => {
-    onReviewCount(node.is_creator ? changes.length : 0);
-  }, [changes.length, node.is_creator, onReviewCount]);
-
-  useEffect(() => {
-    if (!suggestOpen || node.is_creator) return;
+    if (!suggestOpen) return;
     let cancelled = false;
     void wikiService
       .listChanges(workspaceSlug, node.id)
       .then(async (items) => {
         if (cancelled) return undefined;
-        const open = items.filter((item) => OPEN_STATUSES.has(item.status));
+        const open = items.filter((item) => isOwn(item) && OPEN_STATUSES.has(item.status) && !item.is_deletion);
         if (open.length > 0 || !canStart) {
           setChanges(items);
           return undefined;
@@ -347,9 +348,9 @@ export function WikiChanges({
   };
 
   const mergeChange = (payload?: Parameters<WikiService["actOnChange"]>[4]) => {
-    if (!active) return;
+    if (!active) return Promise.resolve();
     const changeId = active.id;
-    void run(async () => {
+    return run(async () => {
       try {
         await onBeforeMerge?.();
         await wikiService.actOnChange(workspaceSlug, node.id, changeId, "merge", payload);
@@ -360,35 +361,39 @@ export function WikiChanges({
     });
   };
 
-  if (node.is_creator) {
-    return (
-      <WikiReviewDialog
-        open={reviewOpen}
-        changes={changes}
-        workspaceSlug={workspaceSlug}
-        workspaceId={workspaceId}
-        onClose={() => onReviewOpenChange(false)}
-        onApply={async (changeId, payload) => {
-          try {
-            await onBeforeMerge?.();
-            await wikiService.actOnChange(workspaceSlug, node.id, changeId, "merge", payload);
-            await onMerged();
-            await load();
-          } finally {
-            onMergeSettled?.();
+  const reviewDialog = canReview && (
+    <WikiReviewDialog
+      open={reviewOpen}
+      changes={changes}
+      workspaceSlug={workspaceSlug}
+      workspaceId={workspaceId}
+      onClose={() => onReviewOpenChange(false)}
+      onApply={async (changeId, payload) => {
+        try {
+          await onBeforeMerge?.();
+          const updated = await wikiService.actOnChange(workspaceSlug, node.id, changeId, "merge", payload);
+          if (updated.status === "merged" && updated.is_deletion) {
+            onReviewOpenChange(false);
+            await onDeleted();
+            return;
           }
-        }}
-      />
-    );
-  }
+          if (updated.status === "merged") await onMerged();
+          await load();
+        } finally {
+          onMergeSettled?.();
+        }
+      }}
+    />
+  );
 
   const suggestTitle = active
     ? `${t("workspace_wiki.change_request")} · ${t(`workspace_wiki.change_status.${active.status}`)}`
     : t("workspace_wiki.start_change");
   const messageIsError = message === t("workspace_wiki.forbidden") || message === t("workspace_wiki.change_conflict");
 
-  if (!node.is_creator) {
-    return (
+  return (
+    <>
+      {reviewDialog}
       <Dialog
         open={suggestOpen}
         onOpenChange={(next) => {
@@ -414,7 +419,7 @@ export function WikiChanges({
                 <DialogTitle>{suggestTitle}</DialogTitle>
               </DialogHeading>
             </DialogHeader>
-            <DialogBody tabIndex={0} className="flex flex-col overflow-hidden">
+            <DialogBody tabIndex={0}>
               <div className="flex min-h-0 flex-1 flex-col gap-3">
                 {!active && !message && (
                   <p className="text-body-sm-regular text-tertiary">{t("workspace_wiki.loading")}</p>
@@ -584,6 +589,6 @@ export function WikiChanges({
           </DialogMain>
         </DialogContent>
       </Dialog>
-    );
-  }
+    </>
+  );
 }

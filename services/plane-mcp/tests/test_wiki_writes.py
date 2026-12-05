@@ -94,6 +94,13 @@ CASES = [
         f"nodes/{NODE}/changes/{OTHER}/",
         {"action": "merge", "resolutions": [{"id": "block-1", "choice": "draft"}]},
     ),
+    (
+        "act_on_wiki_change",
+        {"node_id": NODE, "change_id": OTHER, "action": "merge", "approval_basis": "proposal"},
+        "POST",
+        f"nodes/{NODE}/changes/{OTHER}/",
+        {"action": "merge", "approval_basis": "proposal"},
+    ),
     ("list_wiki_trash", {}, "GET", "trash/", None),
     ("list_wiki_versions", {"node_id": NODE}, "GET", f"nodes/{NODE}/versions/", None),
     ("get_wiki_access", {"node_id": NODE}, "GET", f"nodes/{NODE}/access/", None),

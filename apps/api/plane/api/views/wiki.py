@@ -7,6 +7,7 @@ from plane.api.rate_limit import ApiKeyRateThrottle
 from plane.app.views.wiki.base import (
     WikiNodeEndpoint,
     WikiNodeRestoreEndpoint,
+    WikiNodePermanentDeleteEndpoint,
     WikiTrashEndpoint,
     WikiNodeAccessEndpoint,
 )
@@ -75,3 +76,7 @@ class WikiChangeTokenEndpoint(WikiTokenMixin, WikiChangeRequestEndpoint):
 
 class WikiChangeDetailTokenEndpoint(WikiTokenMixin, WikiChangeRequestDetailEndpoint):
     http_method_names = ["patch", "post", "options"]
+
+
+class WikiTrashPreviewTokenEndpoint(WikiTokenMixin, WikiNodePermanentDeleteEndpoint):
+    http_method_names = ["get", "head", "options"]

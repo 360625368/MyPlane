@@ -105,7 +105,7 @@ class FileAsset(BaseModel):
 
         return None
 
-    def is_project_accessible_to(self, user):
+    def is_project_accessible_to(self, user, *, allow_trashed_wiki=False):
         """Return whether ``user`` is an active member of this asset's project.
 
         Covers the project dimension only; callers still check workspace access
@@ -124,7 +124,14 @@ class FileAsset(BaseModel):
                 and WorkspaceMember.objects.filter(
                     workspace_id=self.workspace_id, member=user, is_active=True, role__in=[15, 20]
                 ).exists()
-                and visible_wiki_favorite(self.wiki_node_id, user.id, self.workspace_id) is not None
+                and (
+                    visible_wiki_favorite(self.wiki_node_id, user.id, self.workspace_id) is not None
+                    or (
+                        allow_trashed_wiki
+                        and self.wiki_node.deleted_at is not None
+                        and self.workspace.owner_id == user.id
+                    )
+                )
             )
         if self.project_id is None:
             return True

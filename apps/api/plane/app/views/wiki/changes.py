@@ -2,25 +2,44 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # See the LICENSE file for details.
 
+from hashlib import sha256
+import json
+from uuid import uuid4
+
+from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
 
 from plane.app.views.base import BaseAPIView
-from plane.db.models import WikiChangeRequest, WikiNode, WikiNodeVersion
+from plane.db.models import WikiChangeRequest, WikiNode, WikiNodeVersion, Workspace
 from plane.utils.content_validator import validate_html_content
-from plane.utils.wiki_access import EDITABLE
+from plane.utils.wiki_access import EDITABLE, can_view
 from plane.utils.wiki_merge import apply_resolutions, plan_merge
 from plane.utils.wiki_notify import notify_wiki
 from plane.utils.wiki_version import mark_conflicting_change_requests, record_wiki_version
 
-from .base import WikiMemberPermission, _is_creator, _not_found, _workspace_or_404
-from .document import _creator_can_publish, _file_for_reading
+from .base import (
+    WikiMemberPermission,
+    _can_publish_or_delete,
+    _can_review,
+    _explicit_map,
+    _load_nodes,
+    _not_found,
+    _trash_nodes,
+    _workspace_or_404,
+    effective_access,
+)
 
 
 def _notify_change(action, workspace, node, change, user):
     if action == "submit":
-        notify_wiki(workspace, node, node.owned_by_id, user, "submitted")
+        recipients = {node.owned_by_id}
+        if node.critical_signers:
+            recipients.update([workspace.owner_id, *node.critical_signers])
+        for recipient in {str(item) for item in recipients if item is not None}:
+            notify_wiki(workspace, node, recipient, user, "submitted")
     elif action == "return":
         notify_wiki(workspace, node, change.owned_by_id, user, "returned")
     elif action == "merge":
@@ -42,33 +61,79 @@ def _clean_description(data):
     return clean_html or "<p></p>", description_json, None
 
 
-def _author_can_edit(node, user, access):
-    return access == EDITABLE and not _is_creator(node, user) and not node.is_locked and not node.archived_at
+def _file_for_changes(workspace, user, node_id):
+    nodes = _load_nodes(workspace)
+    node = nodes.get(node_id)
+    if node is None or node.node_type != WikiNode.FILE:
+        return None, None, None
+    access = effective_access(node, user.id, nodes, _explicit_map(workspace))
+    if not can_view(access) and not WikiChangeRequest.objects.filter(node=node, owned_by=user).exists():
+        return None, None, None
+    return node, access, nodes
+
+
+def _required_approvers(node):
+    return {str(node.workspace.owner_id), *node.critical_signers} if node.critical_signers else set()
 
 
 def _load_request(node, user, change_id):
     change = WikiChangeRequest.objects.filter(node=node, id=change_id).select_related("owned_by").first()
     if change is None:
         return None
-    if _is_creator(node, user) or change.owned_by_id == user.id:
+    if change.owned_by_id == user.id or (
+        _can_review(node, user) and (_can_publish_or_delete(node, user) or _change_status(change) in REVIEW_STATUSES)
+    ):
         return change
     return None
 
 
-def _merge_plan(change, node):
+REVIEW_STATUSES = (WikiChangeRequest.IN_REVIEW, WikiChangeRequest.CONFLICT)
+
+
+def _change_status(change):
+    if change.status == WikiChangeRequest.CONFLICT and change.submitted_at is None:
+        return WikiChangeRequest.DRAFT
+    return change.status
+
+
+def _approval_basis(change, node):
+    return sha256(
+        json.dumps(
+            [
+                str(change.id),
+                change.is_deletion,
+                sorted(_required_approvers(node)),
+                node.description_html,
+                node.description_json,
+                change.description_html,
+                change.description_json,
+            ],
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+
+
+def _proposal(change, node):
+    if node.critical_signers and change.approvals and change.approvals.get("basis") == _approval_basis(change, node):
+        return change.approvals
+    return {}
+
+
+def _merge_plan(change, node, proposal=None):
+    proposal = proposal or {}
     return plan_merge(
-        change.baseline_json,
-        change.baseline_html,
+        node.description_json if proposal else change.baseline_json,
+        node.description_html if proposal else change.baseline_html,
         node.description_json,
         node.description_html,
-        change.description_json,
-        change.description_html,
+        proposal.get("json", change.description_json),
+        proposal.get("html", change.description_html),
     )
 
 
 def _merged_details(changes):
     """Historical before/after for merged requests, using the published version when it still exists."""
-    merged = [change for change in changes if change.status == WikiChangeRequest.MERGED]
+    merged = [change for change in changes if change.status == WikiChangeRequest.MERGED and not change.is_deletion]
     if not merged:
         return {}
     versions = WikiNodeVersion.objects.filter(change_request_id__in=[change.id for change in merged]).order_by(
@@ -112,31 +177,47 @@ def _merged_details(changes):
     return details
 
 
-def _serialize_change(change, node, user, access, merge_detail=None):
+def _serialize_change(change, node, user, access, merge_detail=None, *, nodes_by_id=None):
+    change_status = _change_status(change)
     author = change.owned_by_id == user.id
-    creator = _is_creator(node, user)
-    editable_author = author and _author_can_edit(node, user, access)
+    publisher = _can_publish_or_delete(node, user, nodes_by_id)
+    reviewer = publisher or str(user.id) in node.critical_signers
+    required = _required_approvers(node)
+    active = not node.is_locked and not node.archived_at
+    editable_author = author and active and not change.is_deletion
     editable_statuses = (WikiChangeRequest.DRAFT, WikiChangeRequest.CHANGES_REQUESTED)
-    open_status = change.status in WikiChangeRequest.OPEN_STATUSES
-    publishable = creator and not node.is_locked and not node.archived_at
-    merge_plan = _merge_plan(change, node) if publishable or author else None
+    open_status = change_status in WikiChangeRequest.OPEN_STATUSES
+    proposal = _proposal(change, node)
+    votes = (change.approvals if change_status == WikiChangeRequest.MERGED else proposal).get("users", [])
+    can_merge = str(user.id) in required and str(user.id) not in votes if required else publisher
+    merge_plan = None
+    if (reviewer or (author and can_view(access))) and not change.is_deletion:
+        merge_plan = _merge_plan(change, node, proposal)
     return {
         "id": str(change.id),
         "node_id": str(node.id),
         "owned_by": str(change.owned_by_id),
         "author_name": change.owned_by.display_name or change.owned_by.email,
-        "status": change.status,
+        "status": change_status,
+        "is_author": author,
+        "is_deletion": change.is_deletion,
+        "is_critical": bool(required),
+        "approval_count": len(votes),
+        "required_approvals": len(required),
+        "approval_basis": proposal.get("id"),
+        "approved_html": proposal.get("html") if reviewer and not change.is_deletion else None,
+        "approved_json": proposal.get("json") if reviewer and not change.is_deletion else None,
         "review_comment": change.review_comment,
         "description_html": change.description_html,
         "description_json": change.description_json,
         "submitted_at": change.submitted_at,
         "updated_at": change.updated_at,
-        "can_edit": editable_author and change.status in editable_statuses,
-        "can_submit": editable_author and change.status in editable_statuses,
-        "can_withdraw": author and change.status == WikiChangeRequest.IN_REVIEW,
-        "can_close": (author or creator) and open_status,
-        "can_return": publishable and change.status in (WikiChangeRequest.IN_REVIEW, WikiChangeRequest.CONFLICT),
-        "can_merge": publishable and change.status in (WikiChangeRequest.IN_REVIEW, WikiChangeRequest.CONFLICT),
+        "can_edit": editable_author and change_status in editable_statuses,
+        "can_submit": (editable_author or (author and change.is_deletion)) and change_status in editable_statuses,
+        "can_withdraw": author and change_status == WikiChangeRequest.IN_REVIEW,
+        "can_close": (author or publisher) and open_status,
+        "can_return": publisher and active and not change.is_deletion and change_status in REVIEW_STATUSES,
+        "can_merge": can_merge and (active or change.is_deletion) and change_status in REVIEW_STATUSES,
         "merge_plan": merge_plan,
         "merge_detail": merge_detail,
     }
@@ -149,28 +230,38 @@ class WikiChangeRequestEndpoint(BaseAPIView):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
-        node, access, _, _ = _file_for_reading(workspace, request.user, node_id)
+        node, access, nodes_by_id = _file_for_changes(workspace, request.user, node_id)
         if node is None:
             return _not_found()
         changes = WikiChangeRequest.objects.filter(node=node).select_related("owned_by")
-        if not _is_creator(node, request.user):
-            changes = changes.filter(owned_by=request.user)
-        changes = list(changes[:50])
-        details = _merged_details(changes)
+        if not _can_publish_or_delete(node, request.user, nodes_by_id):
+            allowed = Q(owned_by=request.user)
+            if str(request.user.id) in node.critical_signers:
+                allowed |= Q(status=WikiChangeRequest.IN_REVIEW) | Q(
+                    status=WikiChangeRequest.CONFLICT, submitted_at__isnull=False
+                )
+            changes = changes.filter(allowed)
+        open_changes = changes.filter(status__in=WikiChangeRequest.OPEN_STATUSES)
+        history = changes.exclude(status__in=WikiChangeRequest.OPEN_STATUSES)[:50]
+        changes = sorted([*open_changes, *history], key=lambda change: change.updated_at, reverse=True)
+        details = _merged_details(changes) if can_view(access) else {}
         return Response(
-            [_serialize_change(change, node, request.user, access, details.get(change.id)) for change in changes],
+            [
+                _serialize_change(change, node, request.user, access, details.get(change.id), nodes_by_id=nodes_by_id)
+                for change in changes
+            ],
             status=status.HTTP_200_OK,
         )
 
+    @transaction.atomic
     def post(self, request, slug, node_id):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
-        node, access, _, _ = _file_for_reading(workspace, request.user, node_id)
+        workspace = Workspace.objects.select_for_update().get(id=workspace.id)
+        node, access, _ = _file_for_changes(workspace, request.user, node_id)
         if node is None:
             return _not_found()
-        if _is_creator(node, request.user) or access != EDITABLE:
-            return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
         if node.is_locked:
             return Response({"error": "locked"}, status=status.HTTP_400_BAD_REQUEST)
         if node.archived_at:
@@ -180,6 +271,7 @@ class WikiChangeRequestEndpoint(BaseAPIView):
             WikiChangeRequest.objects.filter(
                 node=node,
                 owned_by=request.user,
+                is_deletion=False,
                 status__in=WikiChangeRequest.OPEN_STATUSES,
             )
             .select_related("owned_by")
@@ -188,6 +280,8 @@ class WikiChangeRequestEndpoint(BaseAPIView):
         if existing:
             return Response(_serialize_change(existing, node, request.user, access), status=status.HTTP_200_OK)
 
+        if access != EDITABLE or (not node.critical_signers and _can_publish_or_delete(node, request.user)):
+            return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
         change = WikiChangeRequest.objects.create(
             workspace=workspace,
             node=node,
@@ -205,11 +299,13 @@ class WikiChangeRequestEndpoint(BaseAPIView):
 class WikiChangeRequestDetailEndpoint(BaseAPIView):
     permission_classes = [WikiMemberPermission]
 
+    @transaction.atomic
     def patch(self, request, slug, node_id, change_id):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
-        node, access, _, _ = _file_for_reading(workspace, request.user, node_id)
+        workspace = Workspace.objects.select_for_update().get(id=workspace.id)
+        node, access, _ = _file_for_changes(workspace, request.user, node_id)
         if node is None:
             return _not_found()
         change = _load_request(node, request.user, change_id)
@@ -220,16 +316,19 @@ class WikiChangeRequestDetailEndpoint(BaseAPIView):
         html, description_json, invalid = _clean_description(request.data)
         if invalid:
             return invalid
+        change.approvals = {}
         change.description_html = html
         change.description_json = description_json
         change.save()
         return Response(_serialize_change(change, node, request.user, access), status=status.HTTP_200_OK)
 
+    @transaction.atomic
     def post(self, request, slug, node_id, change_id):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
-        node, access, _, _ = _file_for_reading(workspace, request.user, node_id)
+        workspace = Workspace.objects.select_for_update().get(id=workspace.id)
+        node, access, _ = _file_for_changes(workspace, request.user, node_id)
         if node is None or node.node_type != WikiNode.FILE:
             return _not_found()
         change = _load_request(node, request.user, change_id)
@@ -251,18 +350,35 @@ class WikiChangeRequestDetailEndpoint(BaseAPIView):
                 return Response({"error": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
             change.status = WikiChangeRequest.CHANGES_REQUESTED
             change.review_comment = comment[:4000]
+        elif action == "merge" and payload["can_merge"]:
+            return self._merge(request, workspace, node, access, change)
         elif (
             action == "merge"
-            and _is_creator(node, request.user)
-            and change.status
-            in (
-                WikiChangeRequest.IN_REVIEW,
-                WikiChangeRequest.CONFLICT,
-            )
+            and _change_status(change) in REVIEW_STATUSES
+            and not node.critical_signers
+            and _can_publish_or_delete(node, request.user)
+            and (node.is_locked or node.archived_at)
         ):
-            blocked = _creator_can_publish(node, request.user)
-            if blocked:
-                return blocked
+            return Response({"error": "locked" if node.is_locked else "archived"}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
+        change.approvals = {}
+        change.save()
+        _notify_change(action, workspace, node, change, request.user)
+        return Response(_serialize_change(change, node, request.user, access), status=status.HTTP_200_OK)
+
+    def _merge(self, request, workspace, node, access, change):
+        required = _required_approvers(node)
+        proposal = _proposal(change, node)
+        if proposal:
+            if request.data.get("approval_basis") != proposal["id"]:
+                return Response({"error": "conflict"}, status=status.HTTP_409_CONFLICT)
+            merged_html, merged_json = proposal["html"], proposal["json"]
+        elif request.data.get("approval_basis"):
+            return Response({"error": "conflict"}, status=status.HTTP_409_CONFLICT)
+        elif change.is_deletion:
+            merged_html, merged_json = node.description_html, node.description_json
+        else:
             edited_html, edited_json, invalid = (None, None, None)
             if "description_html" in request.data and "description_json" in request.data:
                 edited_html, edited_json, invalid = _clean_description(request.data)
@@ -295,19 +411,33 @@ class WikiChangeRequestDetailEndpoint(BaseAPIView):
                 else:
                     merged_html = plan["html"]
                     merged_json = plan["json"]
+
+        if required:
+            votes = {*proposal.get("users", []), str(request.user.id)}
+            change.approvals = {
+                "id": proposal.get("id") or str(uuid4()),
+                "basis": _approval_basis(change, node),
+                "users": sorted(votes),
+                "html": merged_html,
+                "json": merged_json,
+            }
+            if not required <= votes:
+                change.save(update_fields=["approvals", "updated_at"])
+                return Response(_serialize_change(change, node, request.user, access))
+
+        if change.is_deletion:
+            _trash_nodes([node], change.owned_by_id)
+        else:
             previous_html = node.description_html
             node.description_html = merged_html
             node.description_json = merged_json
             node.save()
             record_wiki_version(node, previous_html, request.user.id, change_request=change)
-            change.status = WikiChangeRequest.MERGED
-            change.merged_at = timezone.now()
-            change.save()
+
+        change.status = WikiChangeRequest.MERGED
+        change.merged_at = timezone.now()
+        change.save()
+        if not change.is_deletion:
             mark_conflicting_change_requests(node)
             _notify_change("merge", workspace, node, change, request.user)
-            return Response(_serialize_change(change, node, request.user, access), status=status.HTTP_200_OK)
-        else:
-            return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
-        change.save()
-        _notify_change(action, workspace, node, change, request.user)
-        return Response(_serialize_change(change, node, request.user, access), status=status.HTTP_200_OK)
+        return Response(_serialize_change(change, node, request.user, access))

@@ -47,6 +47,10 @@ class WikiNode(BaseModel):
     logo_props = models.JSONField(default=dict)
     view_props = models.JSONField(default=get_wiki_view_props)
     is_locked = models.BooleanField(default=False)
+    critical_signers = models.JSONField(default=list, blank=True)
+    deleted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
     archived_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
@@ -136,6 +140,8 @@ class WikiChangeRequest(BaseModel):
     description_json = models.JSONField(default=dict, blank=True)
     description_html = models.TextField(blank=True, default="<p></p>")
     description_stripped = models.TextField(blank=True, null=True)
+    is_deletion = models.BooleanField(default=False)
+    approvals = models.JSONField(default=dict, blank=True)
     review_comment = models.TextField(blank=True, default="")
     submitted_at = models.DateTimeField(null=True, blank=True)
     merged_at = models.DateTimeField(null=True, blank=True)
@@ -148,7 +154,7 @@ class WikiChangeRequest(BaseModel):
         ordering = ("-updated_at",)
         constraints = [
             models.UniqueConstraint(
-                fields=["node", "owned_by"],
+                fields=["node", "owned_by", "is_deletion"],
                 condition=models.Q(deleted_at__isnull=True)
                 & models.Q(status__in=("draft", "in_review", "changes_requested", "conflict")),
                 name="wiki_change_one_open_per_author",

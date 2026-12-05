@@ -31,11 +31,15 @@ import {
   FileOutline,
   FolderOutline,
   RestoreOutline,
+  ShowOutline,
 } from "@makeplane/propel/icons";
 import { Logo } from "@plane/blocks/emoji-icon-picker";
+import { setToast } from "@plane/blocks/toast";
 import { useTranslation } from "@plane/i18n";
 import type { TTranslationKeys } from "@plane/i18n";
+import type { JSONContent } from "@plane/types";
 import { cn } from "@plane/utils";
+import { DocumentEditor } from "@/components/editor/document/editor";
 import { PageHead } from "@/components/core/page-title";
 import { WikiCommentsDialog } from "@/components/wiki/wiki-comments-dialog";
 import { WikiDraggableRow } from "@/components/wiki/wiki-draggable-row";
@@ -57,6 +61,7 @@ type Props = {
 type TWikiExplorerTab = "wiki" | "trash" | "archive" | "recent";
 
 const ERROR_KEYS: Record<string, TTranslationKeys> = {
+  folder_has_critical_files: "workspace_wiki.folder_has_critical_files",
   folder_has_active_nodes: "workspace_wiki.permanent_delete_active_nodes",
   folder_has_other_creators: "workspace_wiki.delete_blocked",
   invalid_parent: "workspace_wiki.invalid_parent",
@@ -133,6 +138,9 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
   const [moving, setMoving] = useState(false);
   const moveInFlight = useRef(false);
   const [nodes, setNodes] = useState<TWikiNode[]>([]);
+  const [trashPreview, setTrashPreview] = useState<
+    (Awaited<ReturnType<WikiService["previewTrash"]>> & { id: string }) | null
+  >(null);
   const [trash, setTrash] = useState<TWikiTrashNode[]>([]);
   const [explorerTab, setExplorerTab] = useState<TWikiExplorerTab>("wiki");
   const [showTrash, setShowTrash] = useState(false);
@@ -141,7 +149,8 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<TWikiNode[] | null>(null);
   const [directNode, setDirectNode] = useState<TWikiNode | null>(null);
-  const [permissionsNode, setPermissionsNode] = useState<{ id: string; name: string } | null>(null);
+  const [permissionsNode, setPermissionsNode] = useState<TWikiNode | null>(null);
+  const [permissionsRevision, setPermissionsRevision] = useState(0);
   const [missing, setMissing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
@@ -253,9 +262,13 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
   };
 
   const deleteNode = (node: TWikiNode) => {
-    if (!window.confirm(t("workspace_wiki.delete"))) return;
+    if (!window.confirm(t(node.is_critical ? "workspace_wiki.request_delete" : "workspace_wiki.delete"))) return;
     void run(async () => {
-      await wikiService.remove(workspaceSlug, node.id);
+      const result = await wikiService.remove(workspaceSlug, node.id);
+      if (result?.change_id) {
+        setToast({ type: "success", title: t("workspace_wiki.delete_requested") });
+        return;
+      }
       if (selected?.id === node.id) {
         navigate(node.parent_id ? `/${workspaceSlug}/wiki/${node.parent_id}` : `/${workspaceSlug}/wiki`);
       }
@@ -263,7 +276,7 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
   };
 
   const requestPermissions = (node: TWikiNode) => {
-    setPermissionsNode({ id: node.id, name: node.name });
+    setPermissionsNode(node);
   };
 
   const dropNode = async (id: string, data: { parent_id: string; sort_order: number }) => {
@@ -444,10 +457,47 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
       <WikiPermissionsDialog
         workspaceSlug={workspaceSlug}
         nodeId={permissionsNode?.id ?? null}
-        nodeName={permissionsNode?.name ?? ""}
+        node={permissionsNode}
+        onChanged={async () => {
+          await load();
+          if (permissionsNode?.id === selected?.id) setPermissionsRevision((revision) => revision + 1);
+        }}
         open={permissionsNode !== null}
         onClose={() => setPermissionsNode(null)}
       />
+      {trashPreview && (
+        <Dialog open onOpenChange={(open) => !open && setTrashPreview(null)}>
+          <DialogContent size="lg" aria-label={trashPreview.name}>
+            <DialogMain>
+              <DialogHeader>
+                <DialogHeading>
+                  <DialogTitle>{trashPreview.name}</DialogTitle>
+                </DialogHeading>
+              </DialogHeader>
+              <DialogBody tabIndex={0}>
+                <DocumentEditor
+                  id={trashPreview.id}
+                  editable={false}
+                  workspaceId={trashPreview.workspace_id}
+                  workspaceSlug={workspaceSlug}
+                  value={
+                    Object.keys(trashPreview.description_json ?? {}).length > 0
+                      ? (trashPreview.description_json as JSONContent)
+                      : trashPreview.description_html
+                  }
+                />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  stretch="auto"
+                  label={t("close")}
+                  onClick={() => setTrashPreview(null)}
+                />
+              </DialogBody>
+            </DialogMain>
+          </DialogContent>
+        </Dialog>
+      )}
       <PageHead title={t("sidebar.wiki")} />
       <div className="flex h-full min-h-0 w-full">
         <aside className="flex w-72 shrink-0 flex-col gap-2 overflow-y-auto border-r border-subtle p-3">
@@ -605,6 +655,21 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
                       {node.name}
                     </span>
                     <div className="flex shrink-0 items-center gap-1">
+                      {node.can_preview && (
+                        <IconButton
+                          variant="ghost"
+                          size="sm"
+                          aria-label={t("workspace_wiki.preview_trash")}
+                          showTooltip
+                          icon={<Icon icon={ShowOutline} />}
+                          onClick={() => {
+                            void wikiService
+                              .previewTrash(workspaceSlug, node.id)
+                              .then((preview) => setTrashPreview({ ...preview, id: node.id }))
+                              .catch((error) => setMessage(errorMessage(error, t)));
+                          }}
+                        />
+                      )}
                       <IconButton
                         variant="ghost"
                         size="sm"
@@ -649,6 +714,11 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
               workspaceSlug={workspaceSlug}
               nodeId={selected.id}
               onChanged={load}
+              permissionsRevision={permissionsRevision}
+              onDeleted={async () => {
+                await load();
+                navigate(`/${workspaceSlug}/wiki`);
+              }}
               initialNode={
                 fileNavigation.loaded?.workspace === workspaceSlug && fileNavigation.loaded.node.id === selected.id
                   ? fileNavigation.loaded.node

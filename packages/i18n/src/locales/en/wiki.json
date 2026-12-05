@@ -111,6 +111,16 @@
     }
   },
   "workspace_wiki": {
+    "transfer_creator": "Transfer creator",
+    "select_creator": "Select a member",
+    "transfer_to_self": "Workspace owner (you)",
+    "critical_signers": "Critical file signers (clear all to remove the requirement)",
+    "save_signers": "Save signers",
+    "request_delete": "Request deletion",
+    "delete_requested": "Deletion submitted for approval.",
+    "folder_has_critical_files": "Submit deletion requests for the critical files in this folder first.",
+    "preview_trash": "Preview deleted item",
+    "approve_change": "Approve change",
     "title": "Wiki",
     "new_folder": "New folder",
     "new_file": "New file",

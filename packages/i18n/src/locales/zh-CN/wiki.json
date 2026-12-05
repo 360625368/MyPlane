@@ -111,6 +111,16 @@
     }
   },
   "workspace_wiki": {
+    "transfer_creator": "移交创建者",
+    "select_creator": "选择成员",
+    "transfer_to_self": "工作区所有者（你）",
+    "critical_signers": "关键文件加签人（清空取消关键标记）",
+    "save_signers": "保存加签人",
+    "request_delete": "申请删除",
+    "delete_requested": "已提交删除申请，等待加签。",
+    "folder_has_critical_files": "请先为文件夹中的关键文件申请删除。",
+    "preview_trash": "预览已删除条目",
+    "approve_change": "批准变更",
     "title": "Wiki",
     "new_folder": "新建文件夹",
     "new_file": "新建文件",

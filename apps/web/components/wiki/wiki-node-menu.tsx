@@ -59,7 +59,7 @@ export function WikiNodeMenu(props: Props) {
           {canDelete && (
             <MenuItem
               variant="danger"
-              label={t("workspace_wiki.delete")}
+              label={t(node.is_critical ? "workspace_wiki.request_delete" : "workspace_wiki.delete")}
               icon={<Icon icon={DeleteOutline} />}
               onClick={onDelete}
             />

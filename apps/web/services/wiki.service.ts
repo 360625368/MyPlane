@@ -32,6 +32,13 @@ export type TWikiNode = {
   color: string;
   view_props: { full_width?: boolean };
   can_edit_body: boolean;
+  can_start_change?: boolean;
+  can_review?: boolean;
+  workspace_owner?: string | null;
+  can_transfer?: boolean;
+  can_configure_critical?: boolean;
+  is_critical?: boolean;
+  critical_signers?: string[];
   description_html?: string;
   description_json?: object;
 };
@@ -42,10 +49,12 @@ export type TWikiTrashNode = {
   name: string;
   node_type: TWikiNodeType;
   deleted_at: string;
+  can_preview?: boolean;
 };
 
 export type TWikiMemberAccess = {
   access_locked: boolean;
+  can_set_invisible?: boolean;
   id: string;
   display_name: string;
   email: string;
@@ -104,7 +113,12 @@ export class WikiService extends APIService {
   async update(
     workspaceSlug: string,
     nodeId: string,
-    data: Partial<Pick<TWikiNode, "name" | "parent_id" | "sort_order" | "color" | "logo_props" | "view_props">>
+    data: Partial<
+      Pick<
+        TWikiNode,
+        "name" | "parent_id" | "sort_order" | "color" | "logo_props" | "view_props" | "owned_by" | "critical_signers"
+      >
+    >
   ): Promise<TWikiNode> {
     return this.patch(`/api/workspaces/${workspaceSlug}/wiki/nodes/${nodeId}/`, data)
       .then((response) => response?.data)
@@ -113,8 +127,19 @@ export class WikiService extends APIService {
       });
   }
 
-  async remove(workspaceSlug: string, nodeId: string): Promise<void> {
+  async remove(workspaceSlug: string, nodeId: string): Promise<{ change_id: string } | undefined> {
     return this.delete(`/api/workspaces/${workspaceSlug}/wiki/nodes/${nodeId}/`)
+      .then((response) => response?.data)
+      .catch((error) => {
+        throw error?.response?.data;
+      });
+  }
+
+  async previewTrash(
+    workspaceSlug: string,
+    nodeId: string
+  ): Promise<{ name: string; workspace_id: string; description_html: string; description_json: object }> {
+    return this.get(`/api/workspaces/${workspaceSlug}/wiki/trash/${nodeId}/`)
       .then((response) => response?.data)
       .catch((error) => {
         throw error?.response?.data;
@@ -297,6 +322,7 @@ export class WikiService extends APIService {
     action: "submit" | "withdraw" | "close" | "return" | "merge",
     extra?: {
       comment?: string;
+      approval_basis?: string;
       resolutions?: { id: string; choice: "current" | "draft" | "custom"; block?: object }[];
       description_html?: string;
       description_json?: object;
@@ -363,6 +389,14 @@ export type TWikiChange = {
   can_close: boolean;
   can_return: boolean;
   can_merge: boolean;
+  is_author?: boolean;
+  is_deletion?: boolean;
+  is_critical?: boolean;
+  approval_count?: number;
+  required_approvals?: number;
+  approval_basis?: string | null;
+  approved_html?: string | null;
+  approved_json?: object | null;
   merge_plan: TWikiMergePlan | null;
   merge_detail?: TWikiMergePlan | null;
 };

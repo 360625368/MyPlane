@@ -8,9 +8,9 @@ The chain is ordered from the workspace root to the node itself. Each entry
 carries the explicit grant for that member, if one exists. The root is editable
 for every non-guest workspace member, but that access is not inherited. A node
 without an explicit grant stays invisible unless a nearer ancestor has one.
-A creator can always edit their own node. Each explicit child grant overrides
-inherited access, including an invisible parent. Ancestors displayed only for
-navigation do not change the access inherited by their other children.
+A creator can edit their own node and the descendants of their folders. For
+other members, an explicit child grant overrides inherited access, including an
+invisible parent. Navigation-only ancestors do not change inherited access.
 """
 
 INVISIBLE = "invisible"
@@ -25,9 +25,10 @@ def _is_creator(node):
 
 
 def resolve_access(chain):
-    """Resolve the nearest explicit grant, with creator access local to each node."""
+    """Resolve the nearest explicit grant, with creator access taking precedence."""
     current = INVISIBLE
     inherited = None
+    creator = False
     for node in chain:
         if node["is_root"]:
             current = EDITABLE
@@ -36,7 +37,8 @@ def resolve_access(chain):
         explicit = node.get("explicit")
         if explicit is not None:
             inherited = explicit
-        current = EDITABLE if _is_creator(node) else (inherited or INVISIBLE)
+        creator = creator or _is_creator(node)
+        current = EDITABLE if creator else (inherited or INVISIBLE)
     return current
 
 
@@ -62,10 +64,16 @@ def can_create_child(access):
     return access == EDITABLE
 
 
-def is_wiki_admin(workspace_id, user_id):
-    """Only active workspace admins receive Wiki creator-level privileges."""
-    from plane.db.models import WorkspaceMember
+def has_ancestor_creator(node, user_id, nodes_by_id):
+    parent = nodes_by_id.get(node.parent_id)
+    while parent is not None:
+        if not parent.is_root and parent.node_type == "folder" and parent.owned_by_id == user_id:
+            return True
+        parent = nodes_by_id.get(parent.parent_id)
+    return False
 
-    return WorkspaceMember.objects.filter(
-        workspace_id=workspace_id, member_id=user_id, role=20, is_active=True
-    ).exists()
+
+def is_wiki_owner(workspace_id, user_id):
+    from plane.db.models import Workspace
+
+    return Workspace.objects.filter(id=workspace_id, owner_id=user_id).exists()

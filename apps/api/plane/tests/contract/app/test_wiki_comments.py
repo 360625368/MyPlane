@@ -253,20 +253,23 @@ def test_wiki_drop_reorders_equal_sort_values_and_rejects_cycles(api_client, dis
 
 @pytest.mark.contract
 @pytest.mark.django_db
-def test_wiki_admin_has_creator_management_without_changing_owner(api_client, discussion):
+def test_wiki_workspace_owner_has_creator_management_without_changing_node_owner(api_client, discussion):
     file, (owner, _, _, admin), _ = discussion
     WorkspaceMember.objects.filter(workspace=file.workspace, member=admin).update(role=20)
     api_client.force_authenticate(user=admin)
     base = f"/api/workspaces/{file.workspace.slug}/wiki/nodes/{file.id}/"
+    assert api_client.get(base).status_code == 404
+
+    api_client.force_authenticate(user=file.workspace.owner)
     detail = api_client.get(base)
     assert detail.status_code == 200
     assert detail.data["is_creator"]
     assert detail.data["can_edit_body"] and detail.data["can_manage_access"] and detail.data["can_move"]
     assert detail.data["owned_by"] == str(owner.id)
     assert api_client.get(base + "access/").status_code == 200
-    assert api_client.patch(base, {"name": "Admin renamed"}, format="json").status_code == 200
+    assert api_client.patch(base, {"name": "Owner renamed"}, format="json").status_code == 200
     assert (
-        api_client.patch(base + "description/", {"description_html": "<p>Admin edit</p>"}, format="json").status_code
+        api_client.patch(base + "description/", {"description_html": "<p>Owner edit</p>"}, format="json").status_code
         == 200
     )
     assert api_client.post(base + "state/", {"is_locked": True}, format="json").status_code == 200
@@ -277,18 +280,16 @@ def test_wiki_admin_has_creator_management_without_changing_owner(api_client, di
     assert api_client.post(base + "restore/").status_code == 200
     file.refresh_from_db()
     assert file.owned_by_id == owner.id
-    WorkspaceMember.objects.filter(workspace=file.workspace, member=admin).update(role=15)
-    assert api_client.get(base).status_code == 404
 
 
 @pytest.mark.contract
 @pytest.mark.django_db
-def test_creator_and_admin_permissions_are_fixed(api_client, discussion):
-    file, (owner, viewer, _, admin), _ = discussion
+def test_creator_and_workspace_owner_permissions_are_fixed(api_client, discussion):
+    file, (owner, _, _, admin), _ = discussion
     WorkspaceMember.objects.filter(workspace=file.workspace, member=admin).update(role=20)
     WikiNodePermission.objects.create(workspace=file.workspace, node=file, member=admin, access="invisible")
     url = f"/api/workspaces/{file.workspace.slug}/wiki/nodes/{file.id}/access/"
-    for actor, protected in ((admin, owner), (owner, admin)):
+    for actor, protected in ((file.workspace.owner, owner), (owner, file.workspace.owner)):
         api_client.force_authenticate(user=actor)
         response = api_client.get(url)
         assert response.status_code == 200
@@ -300,8 +301,6 @@ def test_creator_and_admin_permissions_are_fixed(api_client, discussion):
                 api_client.put(url, {"member_id": str(protected.id), "access": access}, format="json").status_code
                 == 403
             )
-        ordinary = next(item for item in response.data if item["id"] == str(viewer.id))
+        ordinary = next(item for item in response.data if item["id"] == str(admin.id))
         assert ordinary["access_locked"] is False
-        assert (
-            api_client.put(url, {"member_id": str(viewer.id), "access": "editable"}, format="json").status_code == 200
-        )
+        assert api_client.put(url, {"member_id": str(admin.id), "access": "editable"}, format="json").status_code == 200

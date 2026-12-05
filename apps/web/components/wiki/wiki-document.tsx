@@ -40,6 +40,8 @@ type Props = {
   nodeId: string;
   onChanged: () => Promise<void>;
   initialNode?: TWikiNode;
+  permissionsRevision?: number;
+  onDeleted?: () => Promise<void>;
 };
 
 export function WikiDocument(props: Props) {
@@ -51,6 +53,8 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
   nodeId,
   onChanged,
   initialNode,
+  permissionsRevision = 0,
+  onDeleted,
 }: Props) {
   const { t } = useTranslation();
   const setHeaderActions = useSetWikiHeaderActions();
@@ -69,7 +73,6 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
   const [ownChange, setOwnChange] = useState<TWikiChange | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewRefresh, setReviewRefresh] = useState(0);
-  const [reviewCount, setReviewCount] = useState(0);
   const handleOwnOpenChange = useCallback((change: TWikiChange | null) => {
     setOwnChange((current) =>
       current?.id === change?.id && current?.status === change?.status && current?.can_edit === change?.can_edit
@@ -77,14 +80,11 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
         : change
     );
   }, []);
-  const handleReviewCount = useCallback((count: number) => {
-    setReviewCount((current) => (current === count ? current : count));
-  }, []);
   const publishedEditor = useWikiEditorRef();
   const { fontSize, fontStyle } = usePageFilters();
   const favorite = entityMap[nodeId];
 
-  const initialDocument = useRef(initialNode);
+  const initialDocument = useRef({ node: initialNode, revision: permissionsRevision });
   const active = useRef(true);
   const serverHtml = useRef("");
   const pendingSave = useRef<{ html: string; json: object; base: string } | null>(null);
@@ -108,24 +108,22 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
     setSuggestOpen(false);
     setOwnChange(null);
     setReviewOpen(false);
-    setReviewCount(0);
-    void (
-      initialDocument.current?.id === nodeId
-        ? Promise.resolve(initialDocument.current)
-        : wikiService.retrieve(workspaceSlug, nodeId)
-    ).then((detail) => {
-      if (!cancelled) {
-        serverHtml.current = detail.description_html || "";
-        setNode(detail);
-        setPublishedHtml(detail.description_html || "");
-        setTitle(detail.name);
+    const initial = initialDocument.current.revision === permissionsRevision ? initialDocument.current.node : undefined;
+    void (initial?.id === nodeId ? Promise.resolve(initial) : wikiService.retrieve(workspaceSlug, nodeId)).then(
+      (detail) => {
+        if (!cancelled) {
+          serverHtml.current = detail.description_html || "";
+          setNode(detail);
+          setPublishedHtml(detail.description_html || "");
+          setTitle(detail.name);
+        }
+        return undefined;
       }
-      return undefined;
-    });
+    );
     return () => {
       cancelled = true;
     };
-  }, [nodeId, workspaceSlug]);
+  }, [nodeId, permissionsRevision, workspaceSlug]);
 
   const saveTimer = useRef<number | null>(null);
   const flushPendingPublish = useCallback(async () => {
@@ -234,16 +232,18 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
           void wikiService.update(workspaceSlug, nodeId, { color }).then(refresh);
         }}
         suggestLabel={
-          !node.is_creator && (ownChange || (node.access === "editable" && !node.is_locked && !node.archived_at))
+          ownChange ||
+          (node.can_start_change ??
+            (!node.is_creator && node.access === "editable" && !node.is_locked && !node.archived_at))
             ? ownChange
               ? `${t("workspace_wiki.change_request")} · ${t(`workspace_wiki.change_status.${ownChange.status}`)}`
               : t("workspace_wiki.start_change")
             : undefined
         }
-        onSuggest={!node.is_creator ? () => setSuggestOpen(true) : undefined}
-        reviewLabel={node.is_creator && reviewCount > 0 ? t("workspace_wiki.change_request") : undefined}
+        onSuggest={() => setSuggestOpen(true)}
+        reviewLabel={(node.can_review ?? node.is_creator) ? t("workspace_wiki.change_request") : undefined}
         onReview={
-          node.is_creator
+          (node.can_review ?? node.is_creator)
             ? () => {
                 setReviewRefresh((current) => current + 1);
                 setReviewOpen(true);
@@ -260,7 +260,6 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
     favorite,
     node,
     ownChange,
-    reviewCount,
     nodeId,
     onChanged,
     openVersions,
@@ -410,9 +409,9 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
                 reviewOpen={reviewOpen}
                 reviewRefresh={reviewRefresh}
                 onReviewOpenChange={setReviewOpen}
-                onReviewCount={handleReviewCount}
                 onBeforeMerge={prepareMerge}
                 onMerged={refresh}
+                onDeleted={onDeleted ?? onChanged}
                 onMergeSettled={releasePublish}
                 onActiveEditor={setDraftEditor}
               />

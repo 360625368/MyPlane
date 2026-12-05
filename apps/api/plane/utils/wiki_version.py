@@ -15,12 +15,9 @@ def mark_conflicting_change_requests(node):
     """Leave open drafts intact. Mark a request only when the same block changed on both sides."""
     reviews = WikiChangeRequest.objects.filter(
         node=node,
-        status__in=(
-            WikiChangeRequest.DRAFT,
-            WikiChangeRequest.IN_REVIEW,
-            WikiChangeRequest.CHANGES_REQUESTED,
-            WikiChangeRequest.CONFLICT,
-        ),
+        is_deletion=False,
+        submitted_at__isnull=False,
+        status__in=(WikiChangeRequest.IN_REVIEW, WikiChangeRequest.CONFLICT),
     )
     for change in reviews:
         if change.baseline_html == node.description_html:

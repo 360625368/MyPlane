@@ -34,8 +34,8 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
 
     @server.tool(annotations=read)
     async def list_wiki_changes(node_id: UUID) -> Any:
-        """Read up to 50 change requests, permission flags and merge plans. Creators see all;
-        other members see only their own requests. Use this before review or conflict resolution.
+        """Read change requests, permission flags and merge plans. Creators see all;
+        critical signers can also see pending requests. Use this before review or conflict resolution.
         """
         return await client.request("GET", node_path(node_id) + "changes/")
 
@@ -99,7 +99,7 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
     ) -> Any:
         """Publish a complete document body as creator. First read current HTML and pass it as
         base_html to detect stale edits (409). Keep HTML and editor JSON consistent. Editable
-        non-creators must use change requests. Locked/archived files cannot be published.
+        non-creators and anyone editing a critical file must use change requests. Locked/archived files cannot be published.
         """
         return await client.request(
             "PATCH",
@@ -143,13 +143,13 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
 
     @server.tool(annotations=write)
     async def restore_wiki_node(node_id: UUID) -> Any:
-        """Restore a node from trash. Parent must already be restored and editable."""
+        """Restore a node from your trash, or any trash as workspace owner. Restore its parent first."""
         return await client.request("POST", node_path(node_id) + "restore/", data={})
 
     @server.tool(annotations=write)
     async def restore_wiki_version(node_id: UUID, version_id: UUID) -> Any:
         """Replace current document content with a history version. Creator only; inspect
-        list_wiki_versions first. Locked/archived documents cannot be restored.
+        list_wiki_versions first. Critical documents require an approved change request.
         """
         return await client.request(
             "POST", node_path(node_id) + "versions/", data={"version_id": str(version_id)}
@@ -160,7 +160,7 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
         node_id: UUID, member_id: UUID, access: Literal["invisible", "visible", "editable"] | None
     ) -> Any:
         """Set another member's explicit node permission as creator. null removes the override
-        and restores inherited access. Cannot exceed parent permission or grant guests access.
+        and restores inherited access. An ancestor folder creator cannot be set to invisible.
         """
         return await client.request(
             "PUT",
@@ -170,8 +170,8 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
 
     @server.tool(annotations=create)
     async def create_wiki_change(node_id: UUID) -> Any:
-        """Start/reuse a change-request draft as an editable non-creator. Then update the draft
-        and submit it with act_on_wiki_change. Creators publish directly instead.
+        """Start/reuse a change-request draft. Editors can propose changes and direct publishers
+        must use a change request for critical files. Update the draft and submit it for review.
         """
         return await client.request("POST", node_path(node_id) + "changes/", data={})
 
@@ -198,11 +198,14 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
         resolutions: list[dict[str, Any]] | None = None,
         description_html: str | None = None,
         description_json: dict[str, Any] | list[Any] | None = None,
+        approval_basis: str | None = None,
     ) -> Any:
         """Submit/withdraw/close a request, or return/merge it as document creator. return requires
         a comment; close rejects/closes it. For merge conflicts, inspect list_wiki_changes and
         pass resolutions from its merge_plan; never resolve conflicts without user intent.
-        Optional merged HTML and JSON must be supplied together.
+        Optional merged HTML and JSON must be supplied together. For critical files,
+        merge records an approval. Review the frozen proposal and pass its approval_basis
+        from list_wiki_changes once another reviewer has voted.
         """
         if action == "return" and not (comment or "").strip():
             raise ValueError("Returning a request requires a comment")
@@ -212,6 +215,7 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
             k: v
             for k, v in {
                 "action": action,
+                "approval_basis": approval_basis,
                 "comment": comment,
                 "resolutions": resolutions,
                 "description_html": description_html,

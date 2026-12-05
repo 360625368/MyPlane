@@ -5,14 +5,16 @@
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 
 from plane.app.views.base import BaseAPIView
-from plane.db.models import User, WikiNode, WikiNodePermission, Workspace, WorkspaceMember
+from plane.db.models import User, WikiChangeRequest, WikiNode, WikiNodePermission, Workspace, WorkspaceMember
 from plane.utils.wiki_access import (
-    is_wiki_admin,
+    has_ancestor_creator,
     EDITABLE,
     INVISIBLE,
     VISIBLE,
@@ -95,27 +97,55 @@ def _chain(node, nodes_by_id, explicit, user_id):
 
 
 def effective_access(node, user_id, nodes_by_id, explicit):
-    if is_wiki_admin(node.workspace_id, user_id):
+    if node.workspace.owner_id == user_id:
         return EDITABLE
-    return resolve_access(_chain(node, nodes_by_id, explicit, user_id))
+    access = resolve_access(_chain(node, nodes_by_id, explicit, user_id))
+    return VISIBLE if access == INVISIBLE and str(user_id) in node.critical_signers else access
 
 
 def _load_nodes(workspace):
-    nodes = list(WikiNode.objects.filter(workspace=workspace))
+    nodes = list(WikiNode.objects.filter(workspace=workspace).select_related("workspace"))
     return {node.id: node for node in nodes}
 
 
 def _is_creator(node, user):
-    return (node.owned_by_id is not None and node.owned_by_id == user.id) or is_wiki_admin(node.workspace_id, user.id)
+    return node.owned_by_id == user.id or node.workspace.owner_id == user.id
+
+
+def _can_publish_or_delete(node, user, nodes_by_id=None):
+    return _is_creator(node, user) or has_ancestor_creator(
+        node, user.id, nodes_by_id if nodes_by_id is not None else _load_nodes(node.workspace)
+    )
+
+
+def _can_review(node, user, nodes_by_id=None):
+    return str(user.id) in node.critical_signers or _can_publish_or_delete(node, user, nodes_by_id)
+
+
+def _trash_nodes(nodes, user_id):
+    deleted_at = timezone.now()
+    WikiNode.objects.filter(id__in=[node.id for node in nodes]).update(
+        deleted_at=deleted_at, deleted_by_id=user_id, updated_at=deleted_at
+    )
+
+
+def _trash_queryset(workspace, user):
+    nodes = WikiNode.all_objects.filter(workspace=workspace, is_root=False, deleted_at__isnull=False)
+    if workspace.owner_id != user.id:
+        nodes = nodes.filter(Q(deleted_by=user) | Q(deleted_by__isnull=True, owned_by=user))
+    return nodes
 
 
 def _can_target_root(node, user):
     return not node.is_root or node.workspace.owner_id == user.id
 
 
-def _serialize_node(node, user, access):
+def _serialize_node(node, user, access, nodes_by_id=None):
     navigation_only = not can_view(access)
     creator = not navigation_only and _is_creator(node, user)
+    publisher = not navigation_only and _can_publish_or_delete(node, user, nodes_by_id)
+    active_file = node.node_type == WikiNode.FILE and not node.is_locked and not node.archived_at
+    critical = bool(node.critical_signers)
     return {
         "id": str(node.id),
         "parent_id": str(node.parent_id) if node.parent_id else None,
@@ -127,7 +157,7 @@ def _serialize_node(node, user, access):
         "access": VISIBLE if navigation_only else access,
         "navigation_only": navigation_only,
         "is_creator": creator,
-        "can_delete": creator and not node.is_root,
+        "can_delete": publisher and not node.is_root,
         "can_manage_access": creator and not node.is_root,
         "can_rename": creator and not node.is_root,
         "can_move": creator and not node.is_root,
@@ -142,7 +172,18 @@ def _serialize_node(node, user, access):
         "logo_props": {} if navigation_only else node.logo_props,
         "color": "" if navigation_only else node.color,
         "view_props": {} if navigation_only else node.view_props,
-        "can_edit_body": creator and node.node_type == WikiNode.FILE and not node.is_locked and not node.archived_at,
+        "can_edit_body": publisher and active_file and not critical,
+        "can_start_change": active_file and access == EDITABLE and (critical or not publisher),
+        "can_review": node.node_type == WikiNode.FILE
+        and not navigation_only
+        and (publisher or str(user.id) in node.critical_signers),
+        "workspace_owner": str(node.workspace.owner_id)
+        if not navigation_only and node.workspace.owner_id == user.id
+        else None,
+        "can_transfer": not node.is_root and node.workspace.owner_id == user.id,
+        "can_configure_critical": node.node_type == WikiNode.FILE and node.workspace.owner_id == user.id,
+        "is_critical": critical and not navigation_only,
+        "critical_signers": node.critical_signers if node.workspace.owner_id == user.id else [],
     }
 
 
@@ -261,7 +302,7 @@ class WikiNodeEndpoint(BaseAPIView):
                         continue
                 elif node.id in hidden:
                     continue
-                visible.append(_serialize_node(node, request.user, access))
+                visible.append(_serialize_node(node, request.user, access, nodes_by_id))
             visible.sort(key=lambda item: (item["sort_order"], item["name"]))
             return Response(visible, status=status.HTTP_200_OK)
 
@@ -270,7 +311,7 @@ class WikiNodeEndpoint(BaseAPIView):
             return _not_found()
         if node.node_type == WikiNode.FILE:
             _remember_visit(workspace, request.user, node)
-        payload = _serialize_node(node, request.user, access)
+        payload = _serialize_node(node, request.user, access, nodes_by_id)
         parent = nodes_by_id.get(node.parent_id)
         payload["can_duplicate"] = (
             node.node_type == WikiNode.FILE
@@ -284,10 +325,12 @@ class WikiNodeEndpoint(BaseAPIView):
             payload["description_json"] = node.description_json
         return Response(payload, status=status.HTTP_200_OK)
 
+    @transaction.atomic
     def post(self, request, slug):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
+        workspace = Workspace.objects.select_for_update().get(id=workspace.id)
         ensure_wiki_root(workspace)
         parent_id = request.data.get("parent_id")
         name = (request.data.get("name") or "").strip()
@@ -318,12 +361,35 @@ class WikiNodeEndpoint(BaseAPIView):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
-        Workspace.objects.select_for_update().get(id=workspace.id)
+        workspace = Workspace.objects.select_for_update().get(id=workspace.id)
         node, access, nodes_by_id, explicit = _visible_node(workspace, request.user, node_id)
         if node is None:
             return _not_found()
         if node.is_root or not _is_creator(node, request.user):
             return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
+
+        previous_signers = node.critical_signers
+        if "owned_by" in request.data:
+            member_id = _as_uuid(request.data["owned_by"])
+            if workspace.owner_id != request.user.id:
+                return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
+            if not _eligible_member(workspace, member_id):
+                return Response({"error": "invalid_member"}, status=status.HTTP_400_BAD_REQUEST)
+            node.owned_by_id = member_id
+        if "critical_signers" in request.data:
+            if workspace.owner_id != request.user.id:
+                return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
+            raw_signers = request.data["critical_signers"]
+            if node.node_type != WikiNode.FILE or not isinstance(raw_signers, list):
+                return Response({"error": "invalid_signers"}, status=status.HTTP_400_BAD_REQUEST)
+            signers = {_as_uuid(value) for value in raw_signers}
+            if any(
+                signer is None or signer == workspace.owner_id or not _eligible_member(workspace, signer)
+                for signer in signers
+            ):
+                return Response({"error": "invalid_signers"}, status=status.HTTP_400_BAD_REQUEST)
+            signer_ids = sorted(str(signer) for signer in signers)
+            node.critical_signers = signer_ids
 
         if "name" in request.data:
             name = (request.data.get("name") or "").strip()
@@ -374,6 +440,8 @@ class WikiNodeEndpoint(BaseAPIView):
             index = next(i for i, item in enumerate(ordered) if item.id == target.id)
             ordered.insert(index + (position == "after"), node)
             node.sort_order = (ordered.index(node) + 1) * WikiNode.DEFAULT_SORT_ORDER
+        if previous_signers != node.critical_signers:
+            WikiChangeRequest.objects.filter(node=node, status__in=WikiChangeRequest.OPEN_STATUSES).update(approvals={})
         node.save()
         if ordered is not None:
             for index, sibling in enumerate(ordered, 1):
@@ -382,28 +450,46 @@ class WikiNodeEndpoint(BaseAPIView):
 
         nodes_by_id[node.id] = node
         access = effective_access(node, request.user.id, nodes_by_id, explicit)
-        return Response(_serialize_node(node, request.user, access), status=status.HTTP_200_OK)
+        return Response(_serialize_node(node, request.user, access, nodes_by_id), status=status.HTTP_200_OK)
 
+    @transaction.atomic
     def delete(self, request, slug, node_id):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
+        workspace = Workspace.objects.select_for_update().get(id=workspace.id)
         node, _, nodes_by_id, _ = _visible_node(workspace, request.user, node_id)
         if node is None:
             return _not_found()
-        if node.is_root or not _is_creator(node, request.user):
+        if node.is_root or not _can_publish_or_delete(node, request.user, nodes_by_id):
             return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
+        if node.critical_signers:
+            change, created = WikiChangeRequest.objects.get_or_create(
+                workspace=workspace,
+                node=node,
+                owned_by=request.user,
+                is_deletion=True,
+                status__in=WikiChangeRequest.OPEN_STATUSES,
+                defaults={
+                    "status": WikiChangeRequest.IN_REVIEW,
+                    "submitted_at": timezone.now(),
+                    "baseline_html": node.description_html,
+                    "baseline_json": node.description_json,
+                },
+            )
+            if created:
+                from .changes import _notify_change
 
-        descendant_ids = _descendant_ids(node.id, nodes_by_id)
-        for descendant_id in descendant_ids:
-            descendant = nodes_by_id[descendant_id]
-            if not _is_creator(descendant, request.user):
-                return Response({"error": "folder_has_other_creators"}, status=status.HTTP_400_BAD_REQUEST)
+                _notify_change("submit", workspace, node, change, request.user)
+            return Response(
+                {"change_id": str(change.id)},
+                status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+            )
 
-        with transaction.atomic():
-            for descendant_id in reversed(descendant_ids):
-                nodes_by_id[descendant_id].delete()
-            node.delete()
+        descendants = [nodes_by_id[item_id] for item_id in _descendant_ids(node.id, nodes_by_id)]
+        if any(item.critical_signers for item in descendants):
+            return Response({"error": "folder_has_critical_files"}, status=status.HTTP_409_CONFLICT)
+        _trash_nodes([node, *descendants], request.user.id)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -415,33 +501,53 @@ class WikiNodeRestoreEndpoint(BaseAPIView):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
-        Workspace.objects.select_for_update().get(id=workspace.id)
-        node = WikiNode.all_objects.filter(workspace=workspace, id=node_id, deleted_at__isnull=False).first()
-        if node is None or node.is_root or not _is_creator(node, request.user):
+        workspace = Workspace.objects.select_for_update().get(id=workspace.id)
+        node = _trash_queryset(workspace, request.user).filter(id=node_id).first()
+        if node is None:
             return _not_found()
         parent = WikiNode.objects.filter(workspace=workspace, id=node.parent_id).first()
         if parent is None:
             return Response({"error": "parent_deleted"}, status=status.HTTP_400_BAD_REQUEST)
-        parent_visible, parent_access, _, _ = _visible_node(workspace, request.user, parent.id)
-        if parent_visible is None or not can_create_child(parent_access):
-            return _not_found()
         node.deleted_at = None
-        node.save(update_fields=["deleted_at", "updated_at"])
-        return Response(_serialize_node(node, request.user, EDITABLE), status=status.HTTP_200_OK)
+        node.deleted_by = None
+        node.save(update_fields=["deleted_at", "deleted_by", "updated_at"])
+        nodes_by_id = _load_nodes(workspace)
+        access = effective_access(nodes_by_id[node.id], request.user.id, nodes_by_id, _explicit_map(workspace))
+        return Response(
+            {"id": str(node.id)} if not can_view(access) else _serialize_node(node, request.user, access, nodes_by_id)
+        )
 
 
 class WikiNodePermanentDeleteEndpoint(BaseAPIView):
     permission_classes = [WikiMemberPermission]
+
+    def get(self, request, slug, node_id):
+        workspace, error = _workspace_or_404(slug)
+        if error:
+            return error
+        if workspace.owner_id != request.user.id:
+            return _not_found()
+        node = _trash_queryset(workspace, request.user).filter(id=node_id).first()
+        if node is None:
+            return _not_found()
+        return Response(
+            {
+                "name": node.name,
+                "workspace_id": str(workspace.id),
+                "description_html": node.description_html,
+                "description_json": node.description_json,
+            }
+        )
 
     @transaction.atomic
     def delete(self, request, slug, node_id):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
-        Workspace.objects.select_for_update().get(id=workspace.id)
+        workspace = Workspace.objects.select_for_update().get(id=workspace.id)
         nodes = WikiNode.all_objects.filter(workspace=workspace)
-        node = nodes.filter(id=node_id, is_root=False, deleted_at__isnull=False).first()
-        if node is None or not _is_creator(node, request.user):
+        node = _trash_queryset(workspace, request.user).filter(id=node_id).first()
+        if node is None:
             return _not_found()
 
         if node.node_type == WikiNode.FOLDER:
@@ -449,8 +555,8 @@ class WikiNodePermanentDeleteEndpoint(BaseAPIView):
             descendants = [nodes_by_id[item_id] for item_id in _descendant_ids(node.id, nodes_by_id)]
             if any(not item.deleted_at for item in descendants):
                 return Response({"error": "folder_has_active_nodes"}, status=status.HTTP_409_CONFLICT)
-            if not is_wiki_admin(workspace.id, request.user.id) and any(
-                item.owned_by_id != request.user.id for item in descendants
+            if workspace.owner_id != request.user.id and any(
+                (item.deleted_by_id or item.owned_by_id) != request.user.id for item in descendants
             ):
                 return Response({"error": "folder_has_other_creators"}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -465,13 +571,7 @@ class WikiTrashEndpoint(BaseAPIView):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
-        nodes = WikiNode.all_objects.filter(
-            workspace=workspace,
-            is_root=False,
-            deleted_at__isnull=False,
-        ).order_by("-deleted_at")
-        if not is_wiki_admin(workspace.id, request.user.id):
-            nodes = nodes.filter(owned_by=request.user)
+        nodes = _trash_queryset(workspace, request.user).order_by("-deleted_at")
         return Response(
             [
                 {
@@ -480,6 +580,7 @@ class WikiTrashEndpoint(BaseAPIView):
                     "name": node.name,
                     "node_type": node.node_type,
                     "deleted_at": node.deleted_at,
+                    "can_preview": workspace.owner_id == request.user.id,
                 }
                 for node in nodes
             ],
@@ -511,7 +612,7 @@ class WikiNodeAccessEndpoint(BaseAPIView):
             member = membership.member
             if member.id == request.user.id:
                 continue
-            access_locked = member.id == node.owned_by_id or membership.role == ADMIN_ROLE
+            access_locked = member.id in (node.owned_by_id, workspace.owner_id)
             members.append(
                 {
                     "id": str(member.id),
@@ -522,14 +623,17 @@ class WikiNodeAccessEndpoint(BaseAPIView):
                     if access_locked
                     else effective_access(node, member.id, nodes_by_id, explicit),
                     "access_locked": access_locked,
+                    "can_set_invisible": not access_locked and not has_ancestor_creator(node, member.id, nodes_by_id),
                 }
             )
         return Response(members, status=status.HTTP_200_OK)
 
+    @transaction.atomic
     def put(self, request, slug, node_id):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
+        workspace = Workspace.objects.select_for_update().get(id=workspace.id)
         node, _, nodes_by_id, explicit = _visible_node(workspace, request.user, node_id)
         if node is None:
             return _not_found()
@@ -542,12 +646,14 @@ class WikiNodeAccessEndpoint(BaseAPIView):
             member_id = UUID(str(raw_member_id))
         except (TypeError, ValueError):
             return Response({"error": "invalid_member"}, status=status.HTTP_400_BAD_REQUEST)
+        if access == INVISIBLE and has_ancestor_creator(node, member_id, nodes_by_id):
+            return Response({"error": "ancestor_creator"}, status=status.HTTP_400_BAD_REQUEST)
         if member_id == request.user.id or not _eligible_member(workspace, member_id):
             return Response({"error": "invalid_member"}, status=status.HTTP_400_BAD_REQUEST)
         if not User.objects.filter(id=member_id).exists():
             return Response({"error": "invalid_member"}, status=status.HTTP_400_BAD_REQUEST)
 
-        if member_id == node.owned_by_id or is_wiki_admin(workspace.id, member_id):
+        if member_id in (node.owned_by_id, workspace.owner_id):
             return Response({"error": "fixed_access"}, status=status.HTTP_403_FORBIDDEN)
 
         if access is None:

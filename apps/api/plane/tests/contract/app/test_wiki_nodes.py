@@ -4,14 +4,17 @@
 
 import uuid
 from datetime import timedelta
+from io import StringIO
+import json
 
 import pytest
 from django.utils import timezone
+from django.core.management import call_command
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from plane.app.views.wiki.base import ensure_wiki_root
-from plane.db.models import APIToken, Notification, User, WikiNode, WikiNodeVersion, WorkspaceMember
+from plane.db.models import APIToken, Notification, User, WikiNode, WikiNodePermission, WikiNodeVersion, WorkspaceMember
 from plane.utils.wiki_access import EDITABLE, INVISIBLE, VISIBLE, resolve_access
 
 
@@ -196,8 +199,9 @@ class TestWikiNodes:
         assert child.data["is_creator"] is True
 
         session_client.force_authenticate(user=create_user)
-        hidden = session_client.get(f"/api/workspaces/{workspace.slug}/wiki/nodes/{child.data['id']}/")
-        assert hidden.status_code == status.HTTP_404_NOT_FOUND
+        visible = session_client.get(f"/api/workspaces/{workspace.slug}/wiki/nodes/{child.data['id']}/")
+        assert visible.status_code == status.HTTP_200_OK
+        assert visible.data["can_edit_body"] is True
 
     @pytest.mark.parametrize(
         ("parent_access", "child_access"),
@@ -327,9 +331,7 @@ class TestWikiNodes:
             == status.HTTP_403_FORBIDDEN
         )
 
-    def test_creator_cannot_delete_a_folder_that_holds_another_creators_file(
-        self, session_client, workspace, create_user
-    ):
+    def test_creator_can_delete_a_folder_that_holds_another_creators_file(self, session_client, workspace, create_user):
         WorkspaceMember.objects.filter(workspace=workspace, member=create_user).update(role=15)
         other = _member(workspace, 15)
         parent = session_client.post(
@@ -350,8 +352,7 @@ class TestWikiNodes:
         )
         session_client.force_authenticate(user=create_user)
         response = session_client.delete(f"/api/workspaces/{workspace.slug}/wiki/nodes/{parent.data['id']}/")
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert response.data["error"] == "folder_has_other_creators"
+        assert response.status_code == status.HTTP_204_NO_CONTENT
 
     def test_creator_can_move_rename_delete_and_restore(self, session_client, workspace):
         root_id = _root_id(session_client, workspace)
@@ -387,12 +388,14 @@ class TestWikiNodes:
         self, session_client, workspace, create_user
     ):
         WorkspaceMember.objects.filter(workspace=workspace, member=create_user).update(role=15)
-        root = WikiNode.objects.get(id=_root_id(session_client, workspace))
+        member = _member(workspace, 15)
+        root = ensure_wiki_root(workspace)
+        session_client.force_authenticate(user=member)
         folder = WikiNode.objects.create(
-            workspace=workspace, parent=root, owned_by=create_user, name="Folder", node_type=WikiNode.FOLDER
+            workspace=workspace, parent=root, owned_by=member, name="Folder", node_type=WikiNode.FOLDER
         )
         child = WikiNode.objects.create(
-            workspace=workspace, parent=folder, owned_by=create_user, name="Draft", node_type=WikiNode.FILE
+            workspace=workspace, parent=folder, owned_by=member, name="Draft", node_type=WikiNode.FILE
         )
         url = f"/api/workspaces/{workspace.slug}/wiki/trash/{folder.id}/"
         assert session_client.delete(url).status_code == status.HTTP_404_NOT_FOUND
@@ -405,10 +408,10 @@ class TestWikiNodes:
         session_client.force_authenticate(user=other)
         assert session_client.delete(url).status_code == status.HTTP_404_NOT_FOUND
 
-        session_client.force_authenticate(user=create_user)
+        session_client.force_authenticate(user=member)
         WikiNode.all_objects.filter(id=child.id).update(owned_by=other)
         assert session_client.delete(url).data["error"] == "folder_has_other_creators"
-        WikiNode.all_objects.filter(id=child.id).update(owned_by=create_user)
+        WikiNode.all_objects.filter(id=child.id).update(owned_by=member)
         assert session_client.delete(url).status_code == status.HTTP_204_NO_CONTENT
         assert not WikiNode.all_objects.filter(id__in=[folder.id, child.id]).exists()
         restore_url = f"/api/workspaces/{workspace.slug}/wiki/nodes/{folder.id}/restore/"
@@ -554,7 +557,7 @@ class TestWikiDocument:
         assert copied.status_code == status.HTTP_201_CREATED
         assert copied.data["is_creator"] is True
 
-        session_client.force_authenticate(user=create_user)
+        session_client.force_authenticate(user=_member(workspace, 15))
         invisible_copy = session_client.get(f"/api/workspaces/{workspace.slug}/wiki/nodes/{copied.data['id']}/")
         assert invisible_copy.status_code == status.HTTP_404_NOT_FOUND
 
@@ -1134,3 +1137,210 @@ class TestWikiNotifications:
         assert node_id not in {item["id"] for item in hidden_recent.data}
         assert hidden_favorite.status_code == status.HTTP_404_NOT_FOUND
         assert copied.status_code == status.HTTP_404_NOT_FOUND
+
+
+@pytest.fixture(params=["web", "token"])
+def wiki_permission_client(request, workspace):
+    prefix = "/api/v1" if request.param == "token" else "/api"
+    base = f"{prefix}/workspaces/{workspace.slug}/wiki/"
+
+    def client_for(user):
+        client = APIClient()
+        if request.param == "token":
+            token = APIToken.objects.create(user=user, token=uuid.uuid4().hex)
+            client.credentials(HTTP_X_API_KEY=token.token)
+        else:
+            client.force_authenticate(user=user)
+        return client
+
+    return base, client_for
+
+
+@pytest.mark.contract
+def test_wiki_ancestor_can_finish_an_existing_request_and_delete_a_subtree(workspace, wiki_permission_client):
+    base, client_for = wiki_permission_client
+    ancestor, author = _member(workspace, 15), _member(workspace, 15)
+    client, author_client = client_for(ancestor), client_for(author)
+    root = ensure_wiki_root(workspace)
+    folder = WikiNode.objects.create(
+        workspace=workspace, parent=root, owned_by=workspace.owner, name="Folder", node_type=WikiNode.FOLDER
+    )
+    WikiNodePermission.objects.create(workspace=workspace, node=folder, member=author, access="editable")
+    WikiNodePermission.objects.create(workspace=workspace, node=folder, member=ancestor, access="editable")
+    nested = author_client.post(
+        base + "nodes/", {"parent_id": str(folder.id), "name": "Nested", "node_type": "folder"}, format="json"
+    ).data
+    file = author_client.post(
+        base + "nodes/", {"parent_id": nested["id"], "name": "Document", "node_type": "file"}, format="json"
+    ).data
+    file_url = base + f"nodes/{file['id']}/"
+    draft = client.post(file_url + "changes/", format="json")
+    assert draft.status_code == 201
+    draft_url = file_url + f"changes/{draft.data['id']}/"
+    legacy = WikiNodePermission.objects.create(
+        workspace=workspace, node_id=file["id"], member=ancestor, access="invisible"
+    )
+
+    owner_client = client_for(workspace.owner)
+    assert (
+        owner_client.patch(base + f"nodes/{folder.id}/", {"owned_by": str(ancestor.id)}, format="json").status_code
+        == 200
+    )
+    body = {"description_html": "<p>Update</p>", "description_json": {}}
+    assert client.get(file_url).data["can_edit_body"]
+    assert client.patch(file_url + "description/", body, format="json").status_code == 200
+    assert client.patch(draft_url, body, format="json").data["can_submit"]
+    assert client.post(draft_url, {"action": "submit"}, format="json").data["status"] == "in_review"
+    assert client.post(draft_url, {"action": "merge"}, format="json").data["status"] == "merged"
+    assert not next(row for row in owner_client.get(file_url + "access/").data if row["id"] == str(ancestor.id))[
+        "can_set_invisible"
+    ]
+    denied = author_client.put(
+        file_url + "access/", {"member_id": str(ancestor.id), "access": "invisible"}, format="json"
+    )
+    assert denied.status_code == 400
+    legacy.refresh_from_db()
+    assert legacy.access == "invisible"
+    audit = StringIO()
+    call_command("audit_wiki_ancestor_grants", workspace.slug, stdout=audit)
+    assert [(row["grant_id"], row["ancestor_id"]) for row in json.loads(audit.getvalue())] == [
+        (str(legacy.id), str(folder.id))
+    ]
+    assert client.delete(file_url).status_code == 204
+
+    assert client.delete(base + f"nodes/{folder.id}/").status_code == 204
+    assert {file["id"], nested["id"], str(folder.id)} == {item["id"] for item in client.get(base + "trash/").data}
+
+
+@pytest.mark.contract
+def test_wiki_owner_only_override_and_transfer(workspace, wiki_permission_client):
+    base, client_for = wiki_permission_client
+    creator, admin, recipient = _member(workspace, 15), _member(workspace, 20), _member(workspace, 15)
+    owner_client, admin_client, recipient_client = map(client_for, (workspace.owner, admin, recipient))
+    folder = WikiNode.objects.create(
+        workspace=workspace, parent=ensure_wiki_root(workspace), owned_by=creator, name="Folder", node_type="folder"
+    )
+    file = WikiNode.objects.create(workspace=workspace, parent=folder, owned_by=creator, name="Doc", node_type="file")
+    url = base + f"nodes/{file.id}/"
+    assert admin_client.get(url).status_code == 404
+    WikiNodePermission.objects.create(workspace=workspace, node=folder, member=admin, access="editable")
+    WikiNodePermission.objects.create(workspace=workspace, node=folder, member=recipient, access="visible")
+    body = {"description_html": "<p>Existing</p>", "description_json": {}}
+    assert admin_client.patch(url + "description/", body, format="json").status_code == 403
+    assert (
+        admin_client.put(
+            url + "access/", {"member_id": str(recipient.id), "access": "editable"}, format="json"
+        ).status_code
+        == 403
+    )
+    assert admin_client.delete(url).status_code == 403
+    assert owner_client.patch(url + "description/", body, format="json").status_code == 200
+    assert (
+        owner_client.put(url + "access/", {"member_id": str(admin.id), "access": "editable"}, format="json").status_code
+        == 200
+    )
+    draft = admin_client.post(url + "changes/", format="json")
+    assert draft.status_code == 201
+    change = url + f"changes/{draft.data['id']}/"
+    assert admin_client.post(change, {"action": "submit"}, format="json").status_code == 200
+    assert admin_client.post(change, {"action": "merge"}, format="json").status_code == 403
+
+    assert recipient_client.patch(url, {"owned_by": str(recipient.id)}, format="json").status_code == 403
+    versions = owner_client.get(url + "versions/").data
+    assert versions
+    assert owner_client.patch(url, {"owned_by": str(recipient.id)}, format="json").status_code == 200
+    assert recipient_client.get(url).data["can_edit_body"]
+    assert recipient_client.get(url + "versions/").data == versions
+    assert recipient_client.get(url + "changes/").data[0]["id"] == draft.data["id"]
+    assert recipient_client.post(change, {"action": "merge"}, format="json").data["status"] == "merged"
+    assert recipient_client.patch(url, {"owned_by": str(admin.id)}, format="json").status_code == 403
+    assert (
+        recipient_client.patch(
+            url + "description/", {"description_html": "<p>Transferred</p>"}, format="json"
+        ).status_code
+        == 200
+    )
+    assert owner_client.delete(url).status_code == 204
+
+
+@pytest.mark.contract
+def test_wiki_critical_approval_and_trash(workspace, wiki_permission_client):
+    base, client_for = wiki_permission_client
+    creator, signer, signer_b, admin = (
+        _member(workspace, 15),
+        _member(workspace, 15),
+        _member(workspace, 15),
+        _member(workspace, 20),
+    )
+    owner_client, creator_client, signer_client, second_signer, admin_client = map(
+        client_for, (workspace.owner, creator, signer, signer_b, admin)
+    )
+    folder = WikiNode.objects.create(
+        workspace=workspace, parent=ensure_wiki_root(workspace), owned_by=creator, name="Folder", node_type="folder"
+    )
+    file = WikiNode.objects.create(
+        workspace=workspace,
+        parent=folder,
+        owned_by=creator,
+        name="Critical",
+        node_type="file",
+        description_html="<p>Published</p>",
+    )
+    normal = WikiNode.objects.create(
+        workspace=workspace, parent=folder, owned_by=creator, name="Normal", node_type="file"
+    )
+    url = base + f"nodes/{file.id}/"
+    trash_url = base + "trash/"
+    signers = {"critical_signers": [str(signer.id), str(signer_b.id)]}
+    body = {"description_html": "<p>Approved</p>", "description_json": {}}
+    assert creator_client.patch(url, signers, format="json").status_code == 403
+    assert owner_client.patch(url, signers, format="json").data["is_critical"]
+    for actor in (owner_client, creator_client):
+        assert actor.patch(url + "description/", body, format="json").status_code == 403
+        assert actor.post(url + "versions/", {"version_id": str(uuid.uuid4())}, format="json").status_code == 403
+
+    draft = owner_client.post(url + "changes/", format="json").data
+    change_url = url + f"changes/{draft['id']}/"
+    assert signer_client.get(url + "changes/").data == []
+    assert owner_client.patch(change_url, body, format="json").status_code == 200
+    assert owner_client.post(change_url, {"action": "submit"}, format="json").status_code == 200
+    assert signer_client.get(url + "changes/").data[0]["merge_plan"] is not None
+    assert creator_client.post(change_url, {"action": "merge"}, format="json").status_code == 403
+    first = owner_client.post(change_url, {"action": "merge"}, format="json").data
+    assert first["status"] == "in_review"
+    assert first["approval_count"] == 1
+    assert owner_client.get(url).data["description_html"] == "<p>Published</p>"
+    assert signer_client.post(change_url, {"action": "merge"}, format="json").status_code == 409
+    approve = {"action": "merge", "approval_basis": first["approval_basis"]}
+    assert signer_client.post(change_url, approve, format="json").data["approval_count"] == 2
+    assert second_signer.post(change_url, approve, format="json").data["status"] == "merged"
+    assert owner_client.get(url).data["description_html"] == body["description_html"]
+
+    normal_url = base + f"nodes/{normal.id}/"
+    assert creator_client.patch(normal_url + "description/", body, format="json").status_code == 200
+    assert creator_client.delete(normal_url).status_code == 204
+    assert admin_client.get(trash_url).data == []
+    normal_preview = trash_url + f"{normal.id}/"
+    assert admin_client.get(normal_preview).status_code == 404
+    assert owner_client.get(normal_preview).data["description_html"] == body["description_html"]
+    assert owner_client.post(normal_url + "restore/").status_code == 200
+
+    assert creator_client.delete(base + f"nodes/{folder.id}/").data["error"] == "folder_has_critical_files"
+    open_body_draft = creator_client.post(url + "changes/", format="json").data["id"]
+    deletion = creator_client.delete(url)
+    assert deletion.status_code == 201
+    assert creator_client.delete(url).data["change_id"] == deletion.data["change_id"]
+    deletion_url = url + f"changes/{deletion.data['change_id']}/"
+    assert signer_client.get(url + "changes/").data[0]["is_deletion"]
+    assert owner_client.get(trash_url).data == []
+    assert owner_client.get(url).status_code == 200
+    first = signer_client.post(deletion_url, {"action": "merge"}, format="json").data
+    approve = {"action": "merge", "approval_basis": first["approval_basis"]}
+    assert owner_client.post(deletion_url, approve, format="json").data["approval_count"] == 2
+    assert owner_client.get(url).status_code == 200
+    assert second_signer.post(deletion_url, approve, format="json").data["status"] == "merged"
+    assert owner_client.get(url).status_code == 404
+    assert creator_client.get(trash_url).data[0]["id"] == str(file.id)
+    assert admin_client.get(trash_url).data == []
+    assert owner_client.post(url + "restore/").status_code == 200
+    assert open_body_draft in {item["id"] for item in creator_client.get(url + "changes/").data}

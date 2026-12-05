@@ -45,12 +45,10 @@ def can_modify_asset(user, asset):
         .first()
     )
     if asset.entity_type == FileAsset.EntityTypeContext.WIKI_DESCRIPTION:
-        from plane.utils.wiki_access import is_wiki_admin
+        from plane.app.views.wiki.base import _can_publish_or_delete
 
         return asset.is_project_accessible_to(user) and (
-            asset.created_by_id == user.id
-            or asset.wiki_node.owned_by_id == user.id
-            or is_wiki_admin(asset.workspace_id, user.id)
+            asset.created_by_id == user.id or _can_publish_or_delete(asset.wiki_node, user)
         )
     if asset.entity_type == FileAsset.EntityTypeContext.WORKSPACE_LOGO:
         return workspace_role == ROLE.ADMIN.value
@@ -527,7 +525,7 @@ class WorkspaceFileAssetEndpoint(BaseAPIView):
         # get the asset id
         asset = FileAsset.objects.get(id=asset_id, workspace__slug=slug)
         # enforce project-level access for project-bound assets
-        if not asset.is_project_accessible_to(request.user):
+        if not asset.is_project_accessible_to(request.user, allow_trashed_wiki=True):
             return Response(
                 {"error": "You don't have access to this asset."},
                 status=status.HTTP_403_FORBIDDEN,
