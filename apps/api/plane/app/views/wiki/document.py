@@ -10,6 +10,7 @@ from plane.app.views.base import BaseAPIView
 from plane.db.models import UserRecentVisit, WikiNode, WikiNodeVersion, Workspace
 from plane.utils.content_validator import validate_html_content
 from plane.utils.wiki_access import can_create_child, can_view
+from plane.utils.wiki_patch import WikiPatchError, patch_wiki_blocks
 from plane.utils.wiki_version import mark_conflicting_change_requests, record_wiki_version
 
 from .base import (
@@ -62,18 +63,34 @@ class WikiNodeDescriptionEndpoint(BaseAPIView):
         if blocked:
             return blocked
 
-        html = request.data.get("description_html", "<p></p>")
-        valid, message, clean_html = validate_html_content(html or "<p></p>")
-        if not valid:
-            return Response({"error": message or "invalid"}, status=status.HTTP_400_BAD_REQUEST)
-        description_json = request.data.get("description_json", {})
-        if description_json is None:
-            description_json = {}
-        if not isinstance(description_json, (dict, list)):
-            return Response({"error": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
-        base_html = request.data.get("base_html", None)
-        if isinstance(base_html, str) and base_html != (node.description_html or ""):
-            return Response({"error": "conflict"}, status=status.HTTP_409_CONFLICT)
+        patch_blocks = "edits" in request.data
+        if patch_blocks:
+            if not _is_creator(node, request.user):
+                return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
+            base_version = request.data.get("base_version")
+            if not isinstance(base_version, str):
+                return Response({"error": "base_version is required"}, status=status.HTTP_400_BAD_REQUEST)
+            if base_version != node.updated_at.isoformat():
+                return Response({"error": "conflict"}, status=status.HTTP_409_CONFLICT)
+            try:
+                clean_html, description_json = patch_wiki_blocks(
+                    node.description_html, node.description_json, request.data["edits"]
+                )
+            except WikiPatchError as exc:
+                return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            html = request.data.get("description_html", "<p></p>")
+            valid, message, clean_html = validate_html_content(html or "<p></p>")
+            if not valid:
+                return Response({"error": message or "invalid"}, status=status.HTTP_400_BAD_REQUEST)
+            description_json = request.data.get("description_json", {})
+            if description_json is None:
+                description_json = {}
+            if not isinstance(description_json, (dict, list)):
+                return Response({"error": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
+            base_html = request.data.get("base_html")
+            if isinstance(base_html, str) and base_html != (node.description_html or ""):
+                return Response({"error": "conflict"}, status=status.HTTP_409_CONFLICT)
 
         previous_html = node.description_html
         previous_json = node.description_json
@@ -86,8 +103,10 @@ class WikiNodeDescriptionEndpoint(BaseAPIView):
             record_wiki_version(node, previous_html, request.user.id)
             mark_conflicting_change_requests(node)
         payload = _serialize_node(node, request.user, access)
-        payload["description_html"] = node.description_html
-        payload["description_json"] = node.description_json
+        payload["base_version"] = node.updated_at.isoformat()
+        if not patch_blocks:
+            payload["description_html"] = node.description_html
+            payload["description_json"] = node.description_json
         return Response(payload, status=status.HTTP_200_OK)
 
 

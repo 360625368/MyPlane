@@ -5,8 +5,14 @@ from uuid import UUID
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
+from pydantic import BaseModel
 
 from .client import PlaneClient
+
+
+class WikiBlockEdit(BaseModel):
+    original: str
+    replacement: str
 
 
 def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) -> None:
@@ -111,6 +117,20 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
             },
         )
 
+    @server.tool(annotations=write)
+    async def patch_wiki_content(
+        node_id: UUID, base_version: str, edits: list[WikiBlockEdit]
+    ) -> Any:
+        """Publish block edits as the file creator. Copy base_version from get_wiki_node.
+        A stale version returns 409. Critical files still require a change request.
+        See patch_wiki_change for edit syntax.
+        """
+        return await client.request(
+            "PATCH",
+            node_path(node_id) + "description/",
+            data={"base_version": base_version, "edits": [edit.model_dump() for edit in edits]},
+        )
+
     @server.tool(annotations=create)
     async def duplicate_wiki_node(node_id: UUID, parent_id: UUID | None = None) -> Any:
         """Copy a visible document into an editable directory; defaults to its current parent."""
@@ -169,11 +189,14 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
         )
 
     @server.tool(annotations=create)
-    async def create_wiki_change(node_id: UUID) -> Any:
+    async def create_wiki_change(node_id: UUID, include_content: bool = False) -> Any:
         """Start/reuse a change-request draft. Editors can propose changes and direct publishers
         must use a change request for critical files. Update the draft and submit it for review.
+        Set include_content=true for the body and merge plan.
         """
-        return await client.request("POST", node_path(node_id) + "changes/", data={})
+        return await client.request(
+            "POST", node_path(node_id) + "changes/", data={"include_content": include_content}
+        )
 
     @server.tool(annotations=write)
     async def update_wiki_change(
@@ -190,6 +213,21 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
         )
 
     @server.tool(annotations=write)
+    async def patch_wiki_change(node_id: UUID, change_id: UUID, edits: list[WikiBlockEdit]) -> Any:
+        """Edit your draft or returned change request. Each original must occur exactly once.
+        Use the full plain text of a top-level block or exact HTML spanning complete blocks.
+        Replacements accept plain text or HTML paragraphs, headings and lists. To insert
+        after a block, use its exact HTML as original and start replacement with that same
+        HTML followed by the new blocks. All edits apply to the same snapshot and must
+        be disjoint. If any edit fails, the draft is unchanged.
+        """
+        return await client.request(
+            "PATCH",
+            node_path(node_id) + f"changes/{change_id}/",
+            data={"edits": [edit.model_dump() for edit in edits], "include_content": False},
+        )
+
+    @server.tool(annotations=write)
     async def act_on_wiki_change(
         node_id: UUID,
         change_id: UUID,
@@ -199,6 +237,7 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
         description_html: str | None = None,
         description_json: dict[str, Any] | list[Any] | None = None,
         approval_basis: str | None = None,
+        include_content: bool = False,
     ) -> Any:
         """Submit/withdraw/close a request, or return/merge it as document creator. return requires
         a comment; close rejects/closes it. For merge conflicts, inspect list_wiki_changes and
@@ -206,6 +245,7 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
         Optional merged HTML and JSON must be supplied together. For critical files,
         merge records an approval. Review the frozen proposal and pass its approval_basis
         from list_wiki_changes once another reviewer has voted.
+        Set include_content=true for the body and merge plan.
         """
         if action == "return" and not (comment or "").strip():
             raise ValueError("Returning a request requires a comment")
@@ -215,6 +255,7 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
             k: v
             for k, v in {
                 "action": action,
+                "include_content": include_content,
                 "approval_basis": approval_basis,
                 "comment": comment,
                 "resolutions": resolutions,

@@ -31,7 +31,7 @@ def test_protocol_and_api_mapping():
         server = create_server(make_client(handler))
         async with create_connected_server_and_client_session(server._mcp_server) as session:
             tools = (await session.list_tools()).tools
-            assert len(tools) == 28
+            assert len(tools) == 30
             assert next(t for t in tools if t.name == "delete_resource").annotations.destructiveHint
             result = await session.call_tool(
                 "list_resources",

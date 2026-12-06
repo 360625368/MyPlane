@@ -5,6 +5,8 @@
 import json
 from html import escape
 
+from plane.utils.wiki_patch import WikiPatchError, legacy_wiki_blocks, wiki_html_blocks
+
 
 def _blocks(description_json, description_html):
     content = []
@@ -15,15 +17,25 @@ def _blocks(description_json, description_html):
     blocks = [block for block in content if isinstance(block, dict)]
     if blocks:
         return blocks
+    try:
+        legacy = legacy_wiki_blocks(wiki_html_blocks(description_html or ""))
+        if legacy:
+            return legacy
+    except WikiPatchError:
+        pass
     return [{"type": "html", "attrs": {"id": "html"}, "html": description_html or ""}]
 
 
 def _keyed(blocks):
     seen = {}
     keyed = []
-    for index, block in enumerate(blocks):
+    index = 0
+    for block in blocks:
         attrs = block.get("attrs") if isinstance(block.get("attrs"), dict) else {}
-        key = str(attrs.get("id") or f"index:{index}")
+        block_id = attrs.get("id")
+        key = str(block_id or f"index:{index}")
+        if not block_id:
+            index += 1
         count = seen.get(key, 0)
         seen[key] = count + 1
         if count:
@@ -87,15 +99,26 @@ def block_to_html(block):
     return f"<p>{text}</p>"
 
 
-def document_html(blocks):
-    return "".join(block_to_html(block) for block in blocks) or "<p></p>"
+def _with_html(description_json, description_html):
+    blocks = _blocks(description_json, description_html)
+    try:
+        fragments = wiki_html_blocks(description_html or "")
+    except WikiPatchError:
+        fragments = []
+    html_by_block = dict(zip(map(id, blocks), fragments)) if len(blocks) == len(fragments) else {}
+    return dict(_keyed(blocks)), html_by_block
+
+
+def _resolved_html(blocks, source_html):
+    return "".join(source_html.get(id(block)) or block_to_html(block) for block in blocks) or "<p></p>"
 
 
 def plan_merge(baseline_json, baseline_html, current_json, current_html, draft_json, draft_html):
     """Three-way merge of top-level editor blocks. Overlapping edits stay unresolved."""
-    base = dict(_keyed(_blocks(baseline_json, baseline_html)))
-    current = dict(_keyed(_blocks(current_json, current_html)))
-    draft = dict(_keyed(_blocks(draft_json, draft_html)))
+    base, _ = _with_html(baseline_json, baseline_html)
+    current, current_source = _with_html(current_json, current_html)
+    draft, draft_source = _with_html(draft_json, draft_html)
+    source_html = current_source | draft_source
     order = _insert(list(base), list(current))
     order = _insert(order, list(draft))
     blocks = []
@@ -134,6 +157,11 @@ def plan_merge(baseline_json, baseline_html, current_json, current_html, draft_j
                 "baseline_text": _plain_text(base_block),
                 "current_text": _plain_text(current_block),
                 "draft_text": _plain_text(draft_block),
+                **(
+                    {"current_html": source_html.get(id(current_block)), "draft_html": source_html.get(id(draft_block))}
+                    if conflict
+                    else {"html": source_html.get(id(chosen))}
+                ),
             }
         )
     resolved = [entry["block"] for entry in blocks if entry["block"] is not None and not entry["conflict"]]
@@ -141,7 +169,7 @@ def plan_merge(baseline_json, baseline_html, current_json, current_html, draft_j
         "blocks": blocks,
         "conflicts": [entry for entry in blocks if entry["conflict"]],
         "json": {"type": "doc", "content": resolved},
-        "html": document_html(resolved),
+        "html": _resolved_html(resolved, source_html),
     }
 
 
@@ -149,7 +177,7 @@ def apply_resolutions(plan, resolutions):
     """Return a document when every conflict block has a choice. Otherwise return None."""
     if not plan["conflicts"]:
         content = [entry["block"] for entry in plan["blocks"] if entry["block"] is not None]
-        return {"type": "doc", "content": content}, document_html(content)
+        return {"type": "doc", "content": content}, plan["html"]
     choices = {}
     for item in resolutions or []:
         if not isinstance(item, dict) or not item.get("id"):
@@ -159,16 +187,18 @@ def apply_resolutions(plan, resolutions):
         if conflict is None:
             continue
         if choice == "current":
-            choices[item["id"]] = conflict.get("current")
+            choices[item["id"]] = conflict.get("current"), conflict.get("current_html")
         elif choice == "draft":
-            choices[item["id"]] = conflict.get("draft")
+            choices[item["id"]] = conflict.get("draft"), conflict.get("draft_html")
         elif choice == "custom" and isinstance(item.get("block"), dict):
-            choices[item["id"]] = item["block"]
+            choices[item["id"]] = item["block"], None
     if any(entry["id"] not in choices for entry in plan["conflicts"]):
         return None
     content = []
+    source_html = {}
     for entry in plan["blocks"]:
-        block = choices[entry["id"]] if entry["conflict"] else entry["block"]
+        block, fragment = choices[entry["id"]] if entry["conflict"] else (entry["block"], entry.get("html"))
         if block is not None:
             content.append(block)
-    return {"type": "doc", "content": content}, document_html(content)
+            source_html[id(block)] = fragment
+    return {"type": "doc", "content": content}, _resolved_html(content, source_html)

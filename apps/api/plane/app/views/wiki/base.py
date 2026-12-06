@@ -321,6 +321,7 @@ class WikiNodeEndpoint(BaseAPIView):
             and can_create_child(effective_access(parent, request.user.id, nodes_by_id, explicit))
         )
         if can_view(access):
+            payload["base_version"] = node.updated_at.isoformat()
             payload["description_html"] = node.description_html
             payload["description_json"] = node.description_json
         return Response(payload, status=status.HTTP_200_OK)

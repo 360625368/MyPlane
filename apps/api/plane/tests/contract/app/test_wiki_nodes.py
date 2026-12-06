@@ -1344,3 +1344,101 @@ def test_wiki_critical_approval_and_trash(workspace, wiki_permission_client):
     assert admin_client.get(trash_url).data == []
     assert owner_client.post(url + "restore/").status_code == 200
     assert open_body_draft in {item["id"] for item in creator_client.get(url + "changes/").data}
+
+
+@pytest.mark.contract
+def test_wiki_block_patch_through_token_api(session_client, workspace, create_user):
+    editor = _member(workspace, 15)
+    node_id = _file(session_client, workspace)
+    _grant(session_client, workspace, node_id, editor, "editable")
+
+    def token_client(user):
+        token = APIToken.objects.create(label="Wiki block tests", user=user, token=uuid.uuid4().hex)
+        client = APIClient()
+        client.credentials(HTTP_X_API_KEY=token.token)
+        return client
+
+    creator_client, editor_client = token_client(create_user), token_client(editor)
+    node_url = f"/api/v1/workspaces/{workspace.slug}/wiki/nodes/{node_id}/"
+    anchor = '<p data-id="anchor"><strong>0.8 结尾</strong></p>'
+    long_text = "原文" * 55_000
+    html = f"<p>开头</p><p>{long_text}</p>{anchor}<p>重复</p><p>重复</p>"
+    content = [
+        {"type": "paragraph", "content": [{"type": "text", "text": "开头"}]},
+        {"type": "paragraph", "content": [{"type": "text", "text": long_text}]},
+        {
+            "type": "paragraph",
+            "attrs": {"id": "anchor"},
+            "content": [{"type": "text", "marks": [{"type": "bold"}], "text": "0.8 结尾"}],
+        },
+        {"type": "paragraph", "content": [{"type": "text", "text": "重复"}]},
+        {"type": "paragraph", "content": [{"type": "text", "text": "重复"}]},
+    ]
+    body = {"description_html": html, "description_json": {"type": "doc", "content": content}}
+    assert creator_client.patch(node_url + "description/", body, format="json").status_code == 200
+    version = creator_client.get(node_url).data["base_version"]
+    addition = "<h3>新章节</h3><ol>" + "".join(f"<li>事项 {i}</li>" for i in range(1, 6)) + "</ol>"
+    edits = [{"original": anchor, "replacement": anchor + addition}]
+    patch = {"base_version": version, "edits": edits}
+    assert editor_client.patch(node_url + "description/", patch, format="json").status_code == 403
+
+    opened = editor_client.post(node_url + "changes/", {"include_content": False}, format="json")
+    assert opened.status_code == 201
+    assert len(opened.content) < 2000
+    assert opened.data["can_edit"] is True
+    assert opened.data["conflict_count"] == 0
+    change_url = node_url + f"changes/{opened.data['id']}/"
+    expanded = editor_client.post(node_url + "changes/", {"include_content": True}, format="json")
+    assert expanded.data["id"] == opened.data["id"]
+    assert expanded.data["description_html"] == html
+    assert expanded.data["merge_plan"]["conflicts"] == []
+
+    for invalid in ("不存在", "重复"):
+        failed = editor_client.patch(
+            change_url, {"edits": [*edits, {"original": invalid, "replacement": "无法保存"}]}, format="json"
+        )
+        assert failed.status_code == 400
+        unchanged = editor_client.get(node_url + "changes/").data[0]
+        assert unchanged["description_html"] == html
+        assert unchanged["description_json"] == body["description_json"]
+
+    saved = editor_client.patch(change_url, {"edits": edits}, format="json")
+    assert saved.status_code == 200, saved.data
+    draft_html = saved.data["description_html"]
+    draft_blocks = saved.data["description_json"]["content"]
+    heading, ordered_list = draft_blocks[3:5]
+    added_html = addition.replace("<h3>", f'<h3 data-id="{heading["attrs"]["id"]}">').replace(
+        "<ol>", f'<ol data-id="{ordered_list["attrs"]["id"]}">'
+    )
+    assert draft_html == html.replace(anchor, anchor + added_html)
+    assert draft_blocks[:3] + draft_blocks[5:] == content
+    assert heading["type"] == "heading"
+    assert heading["attrs"]["level"] == 3
+    assert ordered_list["type"] == "orderedList"
+    assert len(ordered_list["content"]) == 5
+    changed = [block for block in saved.data["merge_plan"]["blocks"] if block["change"] != "same"]
+    assert [block["draft"] for block in changed] == [heading, ordered_list]
+    assert all(block["baseline"] is None for block in changed)
+
+    submitted = editor_client.post(change_url, {"action": "submit", "include_content": False}, format="json")
+    assert submitted.data["status"] == "in_review"
+    assert len(submitted.content) < 2000
+    assert creator_client.get(node_url).data["description_html"] == html
+    assert editor_client.patch(change_url, {"edits": edits}, format="json").status_code == 403
+
+    published = creator_client.patch(
+        node_url + "description/",
+        {"base_version": version, "edits": [{"original": "开头", "replacement": "新开头"}]},
+        format="json",
+    )
+    assert published.status_code == 200, published.data
+    assert published.data["base_version"] != version
+    assert creator_client.patch(node_url + "description/", patch, format="json").status_code == 409
+
+    merged = creator_client.post(change_url, {"action": "merge", "include_content": True}, format="json")
+    assert merged.status_code == 200, merged.data
+    assert merged.data["status"] == "merged"
+    assert merged.data["description_html"] == draft_html
+    after_merge = creator_client.get(node_url).data
+    assert after_merge["description_html"] == draft_html.replace("<p>开头</p>", "<p>新开头</p>")
+    assert after_merge["description_json"]["content"][1:] == draft_blocks[1:]

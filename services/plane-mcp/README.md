@@ -117,6 +117,7 @@ resource 取值：project、work_item、comment、link、cycle、module、state�
 | create_wiki_node     | 新建目录或空文档（node_type=folder/file）                            |
 | update_wiki_node     | 重命名、移动、排序、图标、颜色、展示属性                             |
 | update_wiki_content  | 发布 HTML 和 JSON 正文，必传当前 base_html，过期返回409              |
+| patch_wiki_content   | 创建者按段发布，从 get_wiki_node 读取 base_version，过期返回 409       |
 | duplicate_wiki_node  | 复制文档，可指定目标目录                                             |
 | set_wiki_state       | 锁定/解锁、归档/取消归档                                             |
 | delete_wiki_node     | 移入回收站，包括后代节点，需 confirmed=true                          |
@@ -125,7 +126,12 @@ resource 取值：project、work_item、comment、link、cycle、module、state�
 | set_wiki_access      | 设置 invisible/visible/editable；null 删除显式授权、恢复继承         |
 | create_wiki_change   | 可编辑的非创建者创建或获取自己的修改草稿                             |
 | update_wiki_change   | 编辑修改申请的 HTML 和 JSON                                          |
+| patch_wiki_change    | 按段编辑自己的草稿或退回申请，由服务器同步 HTML 和编辑器 JSON          |
 | act_on_wiki_change   | submit 提交、withdraw 撤回、close 关闭/拒绝、return 退回、merge 合并 |
+
+两个按段工具都接收 `edits=[{"original":"…","replacement":"…"}]`。原文可用一个顶层块的完整纯文本，或一个到多个完整顶层块的原始 HTML。每段原文必须在当前正文中恰好出现一次，且范围不能重叠。要在某段后追加内容，将该段的原始 HTML 原样放在 replacement 开头，再附上新块，例如 `<h3>新章节</h3><ol><li>第一项</li></ol>`。新块支持段落、标题和列表。任一修改失败时，整组都不会保存。
+
+`create_wiki_change` 和 `act_on_wiki_change` 默认返回 ID、状态、权限、审批信息和冲突数量。传入 `include_content=true` 可获取正文和合并计划。
 
 配套读取工具：`list_wiki_trash` 查看自己的回收站；`list_wiki_versions` 查看历史；`get_wiki_access` 查看节点授权（创建者）；`list_wiki_changes` 查看申请和合并计划。创建者能查看该文档所有申请，其他成员只能查看自己的申请。
 
