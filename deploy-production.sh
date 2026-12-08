@@ -9,7 +9,8 @@
 #
 # From a workstation this script SSHes to the server and runs there.
 # On the server, run it again with --remote (the SSH path does that for you).
-# Pass --build to rebuild images before restarting.
+# Pass --build to rebuild Plane application images before restarting.
+# When configured, the independent MCP service is rebuilt on every release.
 # New host: initialize a fresh PostgreSQL volume. No database or data
 # migration from the previous server is required. Django still initializes
 # the database schema before the API starts.
@@ -379,6 +380,16 @@ if [[ -n "$PUBLIC_HTTPS_URL" ]]; then
   ADMIN_URL="$PUBLIC_HTTPS_URL"
   API_URL="$PUBLIC_HTTPS_URL"
 fi
+
+mcp_dir="$DEPLOY_DIR/services/plane-mcp"
+if [[ -f "$mcp_dir/.env" ]]; then
+  echo "Rebuilding and updating the MCP service..."
+  (
+    cd "$mcp_dir"
+    sudo docker compose up -d --build --no-deps --wait --wait-timeout 60 mcp </dev/null
+  )
+fi
+
 echo "Plane is up."
 echo "  App:   ${WEB_URL}/"
 echo "  Admin: ${ADMIN_URL}/god-mode/"
