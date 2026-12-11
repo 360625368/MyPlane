@@ -877,6 +877,46 @@ class TestWikiConflict:
         assert "Alpha current" in published.data["description_html"]
         assert "Beta draft" in published.data["description_html"]
 
+    def test_consecutive_changes_to_same_block_merge_without_conflicts(self, session_client, workspace, create_user):
+        author = _member(workspace, 15)
+        node_id = _file(session_client, workspace, "Versions")
+        node_url = f"/api/workspaces/{workspace.slug}/wiki/nodes/{node_id}/"
+        changes_url = node_url + "changes/"
+        assert session_client.patch(
+            node_url + "description/",
+            {"description_html": "<p>Version 1</p>", "description_json": _doc(_paragraph("v", "Version 1"))},
+            format="json",
+        ).status_code == 200
+        _grant(session_client, workspace, node_id, author, "editable")
+
+        for version in (2, 3):
+            session_client.force_authenticate(user=author)
+            opened = session_client.post(changes_url, format="json")
+            assert opened.status_code == 201
+            change_url = changes_url + f"{opened.data['id']}/"
+            text = f"Version {version}"
+            draft = {"description_html": f"<p>{text}</p>", "description_json": _doc(_paragraph("v", text))}
+            assert session_client.patch(change_url, draft, format="json").status_code == 200
+            submitted = session_client.post(change_url, {"action": "submit"}, format="json")
+            assert submitted.status_code == 200
+            assert submitted.data["conflict_count"] == 0
+
+            session_client.force_authenticate(user=create_user)
+            # The reviewer can publish an adjusted version of the same line.
+            published = f"{text} published"
+            merged = session_client.post(
+                change_url,
+                {
+                    "action": "merge",
+                    "description_html": f"<p>{published}</p>",
+                    "description_json": _doc(_paragraph("v", published)),
+                },
+                format="json",
+            )
+            assert merged.status_code == 200
+            assert merged.data["conflict_count"] == 0
+            assert session_client.get(node_url).data["description_html"] == f"<p>{published}</p>"
+
     def test_overlapping_block_stays_blocked_until_the_creator_chooses(self, session_client, workspace, create_user):
         other = _member(workspace, 15)
         node_id = _file(session_client, workspace, "Overlap")

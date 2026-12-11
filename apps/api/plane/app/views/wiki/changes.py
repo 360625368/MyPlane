@@ -122,9 +122,11 @@ def _proposal(change, node):
 
 def _merge_plan(change, node, proposal=None):
     proposal = proposal or {}
+    # Match the publish path: unchanged published HTML needs no three-way reconciliation.
+    use_current_baseline = bool(proposal) or change.baseline_html == node.description_html
     return plan_merge(
-        node.description_json if proposal else change.baseline_json,
-        node.description_html if proposal else change.baseline_html,
+        node.description_json if use_current_baseline else change.baseline_json,
+        node.description_html if use_current_baseline else change.baseline_html,
         node.description_json,
         node.description_html,
         proposal.get("json", change.description_json),
@@ -210,7 +212,12 @@ def _serialize_change(
         "can_merge": can_merge and (active or change.is_deletion) and change_status in REVIEW_STATUSES,
     }
     merge_plan = None
-    if (include_content or count_conflicts) and (reviewer or (author and can_view(access))) and not change.is_deletion:
+    if (
+        (include_content or count_conflicts)
+        and (reviewer or (author and can_view(access)))
+        and not change.is_deletion
+        and change_status != WikiChangeRequest.MERGED
+    ):
         merge_plan = _merge_plan(change, node, proposal)
     summary["conflict_count"] = len(merge_plan["conflicts"]) if merge_plan else 0
     if not include_content:
