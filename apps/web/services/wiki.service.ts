@@ -22,6 +22,7 @@ export type TWikiNode = {
   is_creator: boolean;
   can_delete: boolean;
   can_manage_access: boolean;
+  can_archive?: boolean;
   can_rename: boolean;
   can_move: boolean;
   can_create_child: boolean;
@@ -77,9 +78,31 @@ export type TWikiComment = {
 
 export type TWikiCommentPage = { page: number; total_pages: number; results: TWikiComment[] };
 
+export type TWikiAuditPage = {
+  results: {
+    id: number;
+    node_id: string;
+    node_name: string;
+    actor_id: string;
+    actor_name: string | null;
+    action: string;
+    created_at: string;
+  }[];
+  next_page: number | null;
+  delegate_id: string | null;
+};
+
 export class WikiService extends APIService {
   constructor() {
     super(API_BASE_URL);
+  }
+
+  async audit(workspaceSlug: string, query: URLSearchParams): Promise<TWikiAuditPage> {
+    return this.get(`/api/workspaces/${workspaceSlug}/wiki/audit/?${query}`).then((response) => response.data);
+  }
+
+  async setAuditDelegate(workspaceSlug: string, memberId: string | null): Promise<void> {
+    await this.put(`/api/workspaces/${workspaceSlug}/wiki/audit/`, { member_id: memberId });
   }
 
   async list(workspaceSlug: string, archived = false): Promise<TWikiNode[]> {

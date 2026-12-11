@@ -225,7 +225,7 @@ export function WikiFileActions(props: Props) {
           {node.can_duplicate && (
             <MenuItem label={t("workspace_wiki.duplicate")} icon={<Icon icon={CopyOutline} />} onClick={onDuplicate} />
           )}
-          {node.is_creator && (
+          {(node.can_archive ?? node.is_creator) && (
             <MenuItem
               label={node.archived_at ? t("workspace_wiki.unarchive") : t("workspace_wiki.archive")}
               icon={<Icon icon={node.archived_at ? RestoreOutline : ArchiveOutline} />}

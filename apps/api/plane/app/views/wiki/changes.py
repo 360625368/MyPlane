@@ -14,6 +14,7 @@ from rest_framework.response import Response
 
 from plane.app.views.base import BaseAPIView
 from plane.db.models import WikiChangeRequest, WikiNode, WikiNodeVersion, Workspace
+from plane.utils.wiki_audit import record_wiki_audit
 from plane.utils.content_validator import validate_html_content
 from plane.utils.wiki_access import EDITABLE, can_view
 from plane.utils.wiki_merge import apply_resolutions, plan_merge
@@ -412,6 +413,7 @@ class WikiChangeRequestDetailEndpoint(BaseAPIView):
                 return Response({"error": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
             change.status = WikiChangeRequest.CHANGES_REQUESTED
             change.review_comment = comment[:4000]
+            record_wiki_audit(node, request.user.id, "return")
         elif action == "merge" and payload["can_merge"]:
             return self._merge(request, workspace, node, access, change)
         elif (
@@ -491,7 +493,7 @@ class WikiChangeRequestDetailEndpoint(BaseAPIView):
                 return _change_response(request, change, node, access)
 
         if change.is_deletion:
-            _trash_nodes([node], change.owned_by_id)
+            _trash_nodes([node], change.owned_by_id, actor_id=request.user.id)
         else:
             previous_html = node.description_html
             node.description_html = merged_html
@@ -499,6 +501,7 @@ class WikiChangeRequestDetailEndpoint(BaseAPIView):
             node.save()
             record_wiki_version(node, previous_html, request.user.id, change_request=change)
 
+        record_wiki_audit(node, request.user.id, "merge")
         change.status = WikiChangeRequest.MERGED
         change.merged_at = timezone.now()
         change.save()

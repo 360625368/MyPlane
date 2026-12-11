@@ -4,6 +4,7 @@
  * See the LICENSE file for details.
  */
 
+import { WikiAuditDialog } from "@/components/wiki/wiki-audit-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import type { MouseEvent } from "react";
@@ -143,6 +144,7 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
   >(null);
   const [trash, setTrash] = useState<TWikiTrashNode[]>([]);
   const [explorerTab, setExplorerTab] = useState<TWikiExplorerTab>("wiki");
+  const [showAudit, setShowAudit] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
   const [showArchive, setShowArchive] = useState(false);
   const [archivedNodes, setArchivedNodes] = useState<TWikiNode[]>([]);
@@ -465,6 +467,7 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
         open={permissionsNode !== null}
         onClose={() => setPermissionsNode(null)}
       />
+      {showAudit && <WikiAuditDialog workspaceSlug={workspaceSlug} onClose={() => setShowAudit(false)} />}
       {trashPreview && (
         <Dialog open onOpenChange={(open) => !open && setTrashPreview(null)}>
           <DialogContent size="lg" aria-label={trashPreview.name}>
@@ -544,6 +547,11 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
               <Tab value="recent" label={t("workspace_wiki.recent")} />
             </TabsList>
           </Tabs>
+          {root?.workspace_owner && (
+            <button type="button" onClick={() => setShowAudit(true)} className="text-body-sm-medium">
+              {t("workspace_wiki.audit.title")}
+            </button>
+          )}
           <div className="flex items-center gap-1">
             <form
               className="min-w-0 flex-1"
@@ -616,7 +624,7 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
                   >
                     {node.name}
                   </Link>
-                  {node.is_creator && (
+                  {(node.can_archive ?? node.is_creator) && (
                     <button
                       type="button"
                       className="text-caption-sm-medium"
@@ -683,14 +691,16 @@ export function WikiExplorer({ workspaceSlug, nodeId }: Props) {
                           })
                         }
                       />
-                      <IconButton
-                        variant="ghost"
-                        size="sm"
-                        aria-label={t("workspace_wiki.permanent_delete")}
-                        showTooltip
-                        icon={<Icon icon={DeleteOutline} tint="danger" />}
-                        onClick={() => permanentlyDeleteNode(node)}
-                      />
+                      {node.can_preview && (
+                        <IconButton
+                          variant="ghost"
+                          size="sm"
+                          aria-label={t("workspace_wiki.permanent_delete")}
+                          showTooltip
+                          icon={<Icon icon={DeleteOutline} tint="danger" />}
+                          onClick={() => permanentlyDeleteNode(node)}
+                        />
+                      )}
                     </div>
                   </li>
                 ))}

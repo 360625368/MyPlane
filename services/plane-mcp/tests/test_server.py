@@ -31,7 +31,7 @@ def test_protocol_and_api_mapping():
         server = create_server(make_client(handler))
         async with create_connected_server_and_client_session(server._mcp_server) as session:
             tools = (await session.list_tools()).tools
-            assert len(tools) == 30
+            assert len(tools) == 32
             assert next(t for t in tools if t.name == "delete_resource").annotations.destructiveHint
             result = await session.call_tool(
                 "list_resources",
@@ -95,7 +95,7 @@ def test_write_delete_and_read_only():
         assert [r.method for r in requests] == ["POST", "PATCH", "DELETE"]
         read_client = make_client(handler, read_only=True)
         read_server = create_server(read_client)
-        assert len(await read_server.list_tools()) == 13
+        assert len(await read_server.list_tools()) == 14
         with pytest.raises(ValueError, match="read-only"):
             await read_client.request("POST", "projects/", data={})
 

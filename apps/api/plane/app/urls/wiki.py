@@ -22,7 +22,10 @@ from plane.app.views.wiki.document import (
     WikiSearchEndpoint,
 )
 
+from plane.app.views.wiki.audit import WikiAuditEndpoint
+
 urlpatterns = [
+    path("workspaces/<str:slug>/wiki/audit/", WikiAuditEndpoint.as_view()),
     path(
         "workspaces/<str:slug>/wiki/nodes/<uuid:node_id>/comments/",
         WikiCommentsEndpoint.as_view(http_method_names=["get", "post", "head", "options"]),
