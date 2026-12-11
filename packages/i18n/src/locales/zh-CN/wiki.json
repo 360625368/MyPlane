@@ -156,6 +156,7 @@
       "visible": "可见",
       "editable": "可编辑"
     },
+    "confirm_lock": "锁上后所有人都不能提变更请求",
     "lock": "锁定",
     "unlock": "解锁",
     "archive": "归档",

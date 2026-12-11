@@ -13,7 +13,16 @@ from plane.utils.content_validator import MAX_SIZE, validate_html_content
 
 
 class WikiPatchError(ValueError):
-    pass
+    def __init__(self, message, *, index=None, reason=None):
+        super().__init__(f"Edit {index}: {message}" if index is not None else message)
+        self.index = index
+        self.reason = reason
+
+    def as_response(self):
+        payload = {"error": str(self)}
+        if self.reason is not None:
+            payload["wiki_patch_error"] = {"index": self.index, "reason": self.reason}
+        return payload
 
 
 class _BlockSpans(HTMLParser):
@@ -149,17 +158,22 @@ def legacy_wiki_blocks(fragments):
 
 def _single_match(source, original, index):
     offset = source.find(original)
-    if offset < 0 or source.find(original, offset + 1) >= 0:
-        raise WikiPatchError(f"Edit {index}: original must occur exactly once")
+    if offset < 0:
+        raise WikiPatchError("original not found", index=index, reason="original_not_found")
+    if source.find(original, offset + 1) >= 0:
+        raise WikiPatchError("original occurs more than once", index=index, reason="original_repeated")
     return offset
 
 
 def patch_wiki_blocks(html, document, edits):
     """Apply disjoint edits against the original snapshot and retain untouched editor nodes."""
     if not isinstance(edits, list) or not edits:
-        raise WikiPatchError("Supply a non-empty edits array")
+        raise WikiPatchError("Supply a non-empty edits array", reason="empty_edits")
     html = html or "<p></p>"
-    spans = _BlockSpans(html).spans
+    try:
+        spans = _BlockSpans(html).spans
+    except WikiPatchError as exc:
+        raise WikiPatchError(f"could not parse source HTML ({exc})", index=1, reason="source_html") from exc
     originals = [html[start:end] for start, end in spans]
     blocks = document.get("content") if isinstance(document, dict) else document
     if not blocks:
@@ -169,7 +183,7 @@ def patch_wiki_blocks(html, document, edits):
         or len(blocks) != len(spans)
         or any(not isinstance(block, dict) or not isinstance(block.get("attrs", {}), dict) for block in blocks)
     ):
-        raise WikiPatchError("HTML and editor block structure differ")
+        raise WikiPatchError("HTML and editor block structure differ", index=1, reason="source_structure")
 
     starts = {start: i for i, (start, _) in enumerate(spans)}
     ends = {end: i + 1 for i, (_, end) in enumerate(spans)}
@@ -177,64 +191,85 @@ def patch_wiki_blocks(html, document, edits):
     texts = None
     for index, edit in enumerate(edits, start=1):
         if not isinstance(edit, dict) or not isinstance(edit.get("original"), str) or not edit["original"].strip():
-            raise WikiPatchError(f"Edit {index}: original must be a non-empty string")
+            raise WikiPatchError("original must be a non-empty string", index=index, reason="empty_original")
         original, replacement = edit["original"], edit.get("replacement")
         if not isinstance(replacement, str) or not replacement.strip() or len(replacement.encode("utf-8")) > MAX_SIZE:
-            raise WikiPatchError(f"Edit {index}: replacement must be non-empty and at most 10 MB")
+            raise WikiPatchError(
+                "replacement must be non-empty and at most 10 MB", index=index, reason="invalid_replacement"
+            )
         if original.lstrip().startswith("<"):
             offset = _single_match(html, original, index)
             first, last = starts.get(offset), ends.get(offset + len(original))
             if first is None or last is None or first >= last:
-                raise WikiPatchError(f"Edit {index}: original must span complete top-level blocks")
+                raise WikiPatchError(
+                    "original must span complete top-level blocks", index=index, reason="partial_block"
+                )
         else:
             if texts is None:
-                texts = [_tag(fragment).get_text() for fragment in originals]
+                try:
+                    texts = [_tag(fragment).get_text() for fragment in originals]
+                except WikiPatchError as exc:
+                    raise WikiPatchError(
+                        f"could not parse source HTML ({exc})", index=index, reason="source_html"
+                    ) from exc
             offset = _single_match("\n".join(texts), original, index)
             first = next((i for i, text in enumerate(texts) if text == original), None)
             if first is None or offset != sum(len(text) + 1 for text in texts[:first]):
-                raise WikiPatchError(f"Edit {index}: use the full text or exact HTML of a top-level block")
+                raise WikiPatchError(
+                    "use the full text or exact HTML of a top-level block", index=index, reason="partial_block"
+                )
             last = first + 1
         if not replacement.lstrip().startswith("<"):
             replacement = f"<p>{escape(replacement, quote=False)}</p>"
-        replacements.append((first, last, replacement))
+        replacements.append((first, last, index, replacement))
 
     replacements.sort()
-    if any(right[0] < left[1] for left, right in zip(replacements, replacements[1:])):
-        raise WikiPatchError("Edits must target disjoint blocks")
+    for left, right in zip(replacements, replacements[1:]):
+        if right[0] < left[1]:
+            raise WikiPatchError("Edits must target disjoint blocks", index=max(left[2], right[2]), reason="overlap")
 
-    for first, last, replacement in reversed(replacements):
+    for first, last, index, replacement in reversed(replacements):
         new_html = []
         new_blocks = []
         reusable = defaultdict(deque)
         for fragment, block in zip(originals[first:last], blocks[first:last]):
             reusable[fragment].append(block)
         cursor = 0
-        replacement_spans = _BlockSpans(replacement).spans
-        retains_anchor = any(replacement[start:end] in reusable for start, end in replacement_spans)
-        for start, end in replacement_spans:
-            fragment = replacement[start:end]
-            previous = reusable[fragment].popleft() if reusable.get(fragment) else None
-            if previous is None:
-                tag = _tag(fragment)
-                if "data-id" in tag.attrs or tag.find(attrs={"data-id": True}):
-                    raise WikiPatchError("Omit data-id on new or edited blocks")
-                if last == first + 1 and not retains_anchor and not new_blocks:
-                    block_id = (blocks[first].get("attrs") or {}).get("id")
-                else:
-                    block_id = str(uuid4())
-                previous = _editor_block(tag, block_id=block_id)
-                if block_id:
-                    opening = fragment.index(">")
-                    fragment = fragment[:opening] + f' data-id="{escape(str(block_id))}"' + fragment[opening:]
-            new_html.extend((replacement[cursor:start], fragment))
-            new_blocks.append(previous)
-            cursor = end
-        if not new_blocks:
-            raise WikiPatchError("Replacement must contain at least one block")
+        try:
+            replacement_spans = _BlockSpans(replacement).spans
+            retains_anchor = any(replacement[start:end] in reusable for start, end in replacement_spans)
+            for start, end in replacement_spans:
+                fragment = replacement[start:end]
+                previous = reusable[fragment].popleft() if reusable.get(fragment) else None
+                if previous is None:
+                    tag = _tag(fragment)
+                    if "data-id" in tag.attrs or tag.find(attrs={"data-id": True}):
+                        raise WikiPatchError("Omit data-id on new or edited blocks")
+                    if last == first + 1 and not retains_anchor and not new_blocks:
+                        block_id = (blocks[first].get("attrs") or {}).get("id")
+                    else:
+                        block_id = str(uuid4())
+                    previous = _editor_block(tag, block_id=block_id)
+                    if block_id:
+                        opening = fragment.index(">")
+                        fragment = fragment[:opening] + f' data-id="{escape(str(block_id))}"' + fragment[opening:]
+                new_html.extend((replacement[cursor:start], fragment))
+                new_blocks.append(previous)
+                cursor = end
+            if not new_blocks:
+                raise WikiPatchError("Replacement must contain at least one block")
+        except WikiPatchError as exc:
+            raise WikiPatchError(
+                f"could not parse replacement HTML ({exc})", index=index, reason="replacement_html"
+            ) from exc
         html = html[: spans[first][0]] + "".join(new_html) + replacement[cursor:] + html[spans[last - 1][1] :]
         blocks = [*blocks[:first], *new_blocks, *blocks[last:]]
 
     valid, message, cleaned = validate_html_content(html)
     if not valid or cleaned != html:
-        raise WikiPatchError(message or "Replacement must use safe, normalized HTML")
+        raise WikiPatchError(
+            message or "Replacement must use safe, normalized HTML",
+            index=1 if len(edits) == 1 else None,
+            reason="result_html",
+        )
     return html, {**(document if isinstance(document, dict) else {}), "type": "doc", "content": blocks}

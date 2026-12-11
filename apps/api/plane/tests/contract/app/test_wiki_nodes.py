@@ -1393,14 +1393,43 @@ def test_wiki_block_patch_through_token_api(session_client, workspace, create_us
     assert expanded.data["description_html"] == html
     assert expanded.data["merge_plan"]["conflicts"] == []
 
-    for invalid in ("不存在", "重复"):
+    second_editor = _member(workspace, 15)
+    _grant(session_client, workspace, node_id, second_editor, "editable")
+    second = token_client(second_editor).post(node_url + "changes/", {"include_content": False}, format="json")
+    assert second.status_code == 201
+    summary = creator_client.get(node_url + "changes/?include_content=false")
+    assert len(summary.content) < 2000
+    assert {item["id"] for item in summary.data["results"]} == {opened.data["id"], second.data["id"]}
+    assert summary.data["next_page"] is None
+    assert all(
+        set(item) == {"id", "status", "owned_by", "submitted_at", "updated_at", "conflict_count"}
+        for item in summary.data["results"]
+    )
+
+    for invalid, reason in (("不存在", "original_not_found"), ("重复", "original_repeated")):
         failed = editor_client.patch(
             change_url, {"edits": [*edits, {"original": invalid, "replacement": "无法保存"}]}, format="json"
         )
         assert failed.status_code == 400
+        assert failed.data["wiki_patch_error"] == {"index": 2, "reason": reason}
+        published_failure = creator_client.patch(
+            node_url + "description/",
+            {"base_version": version, "edits": [{"original": invalid, "replacement": "无法保存"}]},
+            format="json",
+        )
+        assert published_failure.status_code == 400
+        assert published_failure.data["wiki_patch_error"] == {"index": 1, "reason": reason}
         unchanged = editor_client.get(node_url + "changes/").data[0]
         assert unchanged["description_html"] == html
         assert unchanged["description_json"] == body["description_json"]
+
+    malformed = editor_client.patch(
+        change_url,
+        {"edits": [*edits, {"original": "开头", "replacement": "<h3>错位</h2>"}]},
+        format="json",
+    )
+    assert malformed.status_code == 400
+    assert malformed.data["wiki_patch_error"] == {"index": 2, "reason": "replacement_html"}
 
     saved = editor_client.patch(change_url, {"edits": edits}, format="json")
     assert saved.status_code == 200, saved.data
