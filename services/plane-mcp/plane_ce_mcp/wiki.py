@@ -39,11 +39,15 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
         return await client.request("GET", node_path(node_id) + "access/")
 
     @server.tool(annotations=read)
-    async def list_wiki_changes(node_id: UUID) -> Any:
-        """Read change requests, permission flags and merge plans. Creators see all;
-        critical signers can also see pending requests. Use this before review or conflict resolution.
+    async def list_wiki_changes(node_id: UUID, include_content: bool = False, page: int = 1) -> Any:
+        """List up to three change summaries, including author IDs. Follow next_page for more.
+        Set include_content=true for the full list with bodies, review flags and merge plans.
         """
-        return await client.request("GET", node_path(node_id) + "changes/")
+        return await client.request(
+            "GET",
+            node_path(node_id) + "changes/",
+            query=None if include_content else {"include_content": "false", "page": page},
+        )
 
     if client.settings.read_only:
         return
@@ -240,11 +244,11 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
         include_content: bool = False,
     ) -> Any:
         """Submit/withdraw/close a request, or return/merge it as document creator. return requires
-        a comment; close rejects/closes it. For merge conflicts, inspect list_wiki_changes and
-        pass resolutions from its merge_plan; never resolve conflicts without user intent.
+        a comment; close rejects/closes it. For conflicts, use list_wiki_changes with include_content=true
+        and pass resolutions from its merge_plan based on the user’s choices.
         Optional merged HTML and JSON must be supplied together. For critical files,
         merge records an approval. Review the frozen proposal and pass its approval_basis
-        from list_wiki_changes once another reviewer has voted.
+        from the full list once another reviewer has voted.
         Set include_content=true for the body and merge plan.
         """
         if action == "return" and not (comment or "").strip():

@@ -262,6 +262,33 @@ class WikiChangeRequestEndpoint(BaseAPIView):
         open_changes = changes.filter(status__in=WikiChangeRequest.OPEN_STATUSES)
         history = changes.exclude(status__in=WikiChangeRequest.OPEN_STATUSES)[:50]
         changes = sorted([*open_changes, *history], key=lambda change: change.updated_at, reverse=True)
+        if request.query_params.get("include_content") == "false":
+            try:
+                page = int(request.query_params.get("page", "1"))
+            except ValueError:
+                page = 0
+            if page < 1:
+                return Response({"error": "invalid_page"}, status=status.HTTP_400_BAD_REQUEST)
+            page_size = 3
+            start = (page - 1) * page_size
+            return Response(
+                {
+                    "results": [
+                        {
+                            "id": str(change.id),
+                            "status": _change_status(change),
+                            "owned_by": str(change.owned_by_id),
+                            "submitted_at": change.submitted_at,
+                            "updated_at": change.updated_at,
+                            "conflict_count": _serialize_change(
+                                change, node, request.user, access, nodes_by_id=nodes_by_id, include_content=False
+                            )["conflict_count"],
+                        }
+                        for change in changes[start : start + page_size]
+                    ],
+                    "next_page": page + 1 if len(changes) > start + page_size else None,
+                }
+            )
         details = _merged_details(changes) if can_view(access) else {}
         return Response(
             [
@@ -339,7 +366,7 @@ class WikiChangeRequestDetailEndpoint(BaseAPIView):
                     change.description_html, change.description_json, request.data["edits"]
                 )
             except WikiPatchError as exc:
-                return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+                return Response(exc.as_response(), status=status.HTTP_400_BAD_REQUEST)
         else:
             html, description_json, invalid = _clean_description(request.data)
             if invalid:

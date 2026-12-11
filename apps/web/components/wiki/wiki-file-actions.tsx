@@ -129,7 +129,9 @@ export function WikiFileActions(props: Props) {
             showTooltip={false}
             aria-label={t("workspace_wiki.lock")}
             icon={<Icon icon={LockedOutline} />}
-            onClick={onLock}
+            onClick={() => {
+              if (window.confirm(t("workspace_wiki.confirm_lock"))) onLock();
+            }}
           />
         </Tooltip>
       )}

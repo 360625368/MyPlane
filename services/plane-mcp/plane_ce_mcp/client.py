@@ -91,6 +91,32 @@ class PlaneClient:
         if not 200 <= response.status_code < 300:
             retry = response.headers.get("retry-after")
             suffix = f"; retry after {retry}" if response.status_code == 429 and retry else ""
+            if response.status_code == 400 and method == "PATCH" and data and "edits" in data:
+                try:
+                    payload = response.json()
+                except ValueError:
+                    payload = None
+                error = payload.get("wiki_patch_error") if isinstance(payload, dict) else None
+                if isinstance(error, dict):
+                    index, reason = error.get("index"), error.get("reason")
+                    messages = {
+                        "original_not_found": "original not found",
+                        "original_repeated": "original occurs more than once",
+                        "source_html": "could not parse source HTML",
+                        "replacement_html": "could not parse replacement HTML",
+                        "source_structure": "source HTML and editor block structure differ",
+                        "empty_edits": "supply a non-empty edits array",
+                        "empty_original": "original must be a non-empty string",
+                        "invalid_replacement": "replacement must be non-empty and at most 10 MB",
+                        "partial_block": "original must match the full text or exact HTML of complete blocks",
+                        "overlap": "edit overlaps another edit",
+                        "result_html": "resulting HTML failed validation",
+                    }
+                    message = messages.get(reason) if isinstance(reason, str) else None
+                    if message and type(index) is int and 1 <= index <= len(data["edits"]):
+                        suffix = f": Edit {index}: {message}"
+                    elif message and index is None and reason in ("empty_edits", "result_html"):
+                        suffix = f": {message}"
             # Do not echo upstream bodies; they can include credentials or proxy diagnostics.
             raise ValueError(f"Plane API HTTP {response.status_code}{suffix}")
         if response.status_code == 204 or not response.content:

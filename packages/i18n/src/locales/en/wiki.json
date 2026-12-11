@@ -156,6 +156,7 @@
       "visible": "Can view",
       "editable": "Can edit"
     },
+    "confirm_lock": "Once locked, nobody can submit a change request.",
     "lock": "Lock",
     "unlock": "Unlock",
     "archive": "Archive",

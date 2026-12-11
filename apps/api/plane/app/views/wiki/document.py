@@ -77,7 +77,7 @@ class WikiNodeDescriptionEndpoint(BaseAPIView):
                     node.description_html, node.description_json, request.data["edits"]
                 )
             except WikiPatchError as exc:
-                return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+                return Response(exc.as_response(), status=status.HTTP_400_BAD_REQUEST)
         else:
             html = request.data.get("description_html", "<p></p>")
             valid, message, clean_html = validate_html_content(html or "<p></p>")
