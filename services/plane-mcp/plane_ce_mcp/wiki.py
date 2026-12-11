@@ -24,6 +24,14 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
     create = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
 
     @server.tool(annotations=read)
+    async def list_wiki_audit_log(node_id: UUID | None = None, page: int = 1) -> Any:
+        """Read 20 audit events per page as workspace owner or an authorized delegate."""
+        query: dict[str, Any] = {"page": page}
+        if node_id is not None:
+            query["node_id"] = str(node_id)
+        return await client.request("GET", f"{workspace}wiki/audit/", query=query)
+
+    @server.tool(annotations=read)
     async def list_wiki_trash() -> Any:
         """List the token owner's deleted Wiki nodes. Restore parents before children."""
         return await client.request("GET", f"{workspace}wiki/trash/")
@@ -51,6 +59,13 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
 
     if client.settings.read_only:
         return
+
+    @server.tool(annotations=write)
+    async def permanently_delete_wiki_node(node_id: UUID, confirmed: bool = False) -> Any:
+        """Permanently delete a trashed Wiki node. Requires workspace ownership and confirmation."""
+        if not confirmed:
+            raise ValueError("Confirm permanent deletion first")
+        return await client.request("DELETE", f"{workspace}wiki/trash/{node_id}/")
 
     @server.tool(annotations=create)
     async def create_wiki_node(

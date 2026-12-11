@@ -95,7 +95,9 @@ it("only permanently deletes a trashed item after confirmation", async () => {
   const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   try {
     list.mockResolvedValue([{ id: "root", name: "Wiki", node_type: "folder", is_root: true }]);
-    trash.mockResolvedValueOnce([{ id: "file", name: "Draft", node_type: "file" }]).mockResolvedValueOnce([]);
+    trash
+      .mockResolvedValueOnce([{ id: "file", name: "Draft", node_type: "file", can_preview: true }])
+      .mockResolvedValueOnce([]);
     permanentlyDelete.mockResolvedValue(undefined);
     render(
       <MemoryRouter>

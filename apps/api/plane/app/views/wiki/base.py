@@ -13,6 +13,7 @@ from rest_framework.response import Response
 
 from plane.app.views.base import BaseAPIView
 from plane.db.models import User, WikiChangeRequest, WikiNode, WikiNodePermission, Workspace, WorkspaceMember
+from plane.utils.wiki_audit import record_wiki_audit
 from plane.utils.wiki_access import (
     has_ancestor_creator,
     EDITABLE,
@@ -122,7 +123,9 @@ def _can_review(node, user, nodes_by_id=None):
     return str(user.id) in node.critical_signers or _can_publish_or_delete(node, user, nodes_by_id)
 
 
-def _trash_nodes(nodes, user_id):
+def _trash_nodes(nodes, user_id, *, actor_id=None):
+    for node in nodes:
+        record_wiki_audit(node, actor_id or user_id, "delete")
     deleted_at = timezone.now()
     WikiNode.objects.filter(id__in=[node.id for node in nodes]).update(
         deleted_at=deleted_at, deleted_by_id=user_id, updated_at=deleted_at
@@ -146,6 +149,7 @@ def _serialize_node(node, user, access, nodes_by_id=None):
     publisher = not navigation_only and _can_publish_or_delete(node, user, nodes_by_id)
     active_file = node.node_type == WikiNode.FILE and not node.is_locked and not node.archived_at
     critical = bool(node.critical_signers)
+    manage = creator and not node.is_root and (not critical or node.workspace.owner_id == user.id)
     return {
         "id": str(node.id),
         "parent_id": str(node.parent_id) if node.parent_id else None,
@@ -158,9 +162,10 @@ def _serialize_node(node, user, access, nodes_by_id=None):
         "navigation_only": navigation_only,
         "is_creator": creator,
         "can_delete": publisher and not node.is_root,
-        "can_manage_access": creator and not node.is_root,
-        "can_rename": creator and not node.is_root,
-        "can_move": creator and not node.is_root,
+        "can_manage_access": manage,
+        "can_archive": manage,
+        "can_rename": manage,
+        "can_move": manage,
         "can_create_child": (
             node.node_type == WikiNode.FOLDER
             and can_create_child(access)
@@ -355,6 +360,7 @@ class WikiNodeEndpoint(BaseAPIView):
             owned_by=request.user,
             sort_order=request.data.get("sort_order") or WikiNode.DEFAULT_SORT_ORDER,
         )
+        record_wiki_audit(node, request.user.id, "create")
         return Response(_serialize_node(node, request.user, EDITABLE), status=status.HTTP_201_CREATED)
 
     @transaction.atomic
@@ -369,7 +375,20 @@ class WikiNodeEndpoint(BaseAPIView):
         if node.is_root or not _is_creator(node, request.user):
             return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
 
+        if (
+            node.critical_signers
+            and workspace.owner_id != request.user.id
+            and ({"name", "parent_id", "relative_to", "sort_order"} & request.data.keys())
+        ):
+            return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
+
         previous_signers = node.critical_signers
+        previous_name, previous_parent, previous_sort, previous_owner = (
+            node.name,
+            node.parent_id,
+            node.sort_order,
+            node.owned_by_id,
+        )
         if "owned_by" in request.data:
             member_id = _as_uuid(request.data["owned_by"])
             if workspace.owner_id != request.user.id:
@@ -449,6 +468,14 @@ class WikiNodeEndpoint(BaseAPIView):
                 if sibling.id != node.id:
                     WikiNode.objects.filter(id=sibling.id).update(sort_order=index * WikiNode.DEFAULT_SORT_ORDER)
 
+        for changed, action in (
+            (previous_name != node.name, "rename"),
+            (previous_parent != node.parent_id or previous_sort != node.sort_order, "move"),
+            (previous_owner != node.owned_by_id, "transfer"),
+            (previous_signers != node.critical_signers, "set_signers" if node.critical_signers else "clear_signers"),
+        ):
+            if changed:
+                record_wiki_audit(node, request.user.id, action)
         nodes_by_id[node.id] = node
         access = effective_access(node, request.user.id, nodes_by_id, explicit)
         return Response(_serialize_node(node, request.user, access, nodes_by_id), status=status.HTTP_200_OK)
@@ -512,6 +539,7 @@ class WikiNodeRestoreEndpoint(BaseAPIView):
         node.deleted_at = None
         node.deleted_by = None
         node.save(update_fields=["deleted_at", "deleted_by", "updated_at"])
+        record_wiki_audit(node, request.user.id, "restore")
         nodes_by_id = _load_nodes(workspace)
         access = effective_access(nodes_by_id[node.id], request.user.id, nodes_by_id, _explicit_map(workspace))
         return Response(
@@ -546,7 +574,10 @@ class WikiNodePermanentDeleteEndpoint(BaseAPIView):
         if error:
             return error
         workspace = Workspace.objects.select_for_update().get(id=workspace.id)
+        if workspace.owner_id != request.user.id:
+            return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
         nodes = WikiNode.all_objects.filter(workspace=workspace)
+        descendants = []
         node = _trash_queryset(workspace, request.user).filter(id=node_id).first()
         if node is None:
             return _not_found()
@@ -556,11 +587,8 @@ class WikiNodePermanentDeleteEndpoint(BaseAPIView):
             descendants = [nodes_by_id[item_id] for item_id in _descendant_ids(node.id, nodes_by_id)]
             if any(not item.deleted_at for item in descendants):
                 return Response({"error": "folder_has_active_nodes"}, status=status.HTTP_409_CONFLICT)
-            if workspace.owner_id != request.user.id and any(
-                (item.deleted_by_id or item.owned_by_id) != request.user.id for item in descendants
-            ):
-                return Response({"error": "folder_has_other_creators"}, status=status.HTTP_400_BAD_REQUEST)
-
+        for item in [node, *descendants]:
+            record_wiki_audit(item, request.user.id, "permanent_delete")
         node.delete(soft=False)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -641,6 +669,9 @@ class WikiNodeAccessEndpoint(BaseAPIView):
         if node.is_root or not _is_creator(node, request.user):
             return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
 
+        if node.critical_signers and workspace.owner_id != request.user.id:
+            return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
+
         raw_member_id = request.data.get("member_id")
         access = request.data.get("access")
         try:
@@ -678,6 +709,7 @@ class WikiNodeAccessEndpoint(BaseAPIView):
                 permission.save(update_fields=["access", "deleted_at", "updated_at"])
 
         explicit = _explicit_map(workspace)
+        record_wiki_audit(node, request.user.id, "set_access")
         effective = effective_access(node, member_id, nodes_by_id, explicit)
         if can_view(effective):
             from plane.utils.wiki_notify import notify_wiki

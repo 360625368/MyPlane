@@ -8,6 +8,7 @@ from rest_framework.response import Response
 
 from plane.app.views.base import BaseAPIView
 from plane.db.models import UserRecentVisit, WikiNode, WikiNodeVersion, Workspace
+from plane.utils.wiki_audit import record_wiki_audit
 from plane.utils.content_validator import validate_html_content
 from plane.utils.wiki_access import can_create_child, can_view
 from plane.utils.wiki_patch import WikiPatchError, patch_wiki_blocks
@@ -97,6 +98,7 @@ class WikiNodeDescriptionEndpoint(BaseAPIView):
         node.description_html = clean_html or "<p></p>"
         node.description_json = description_json
         node.save()
+        record_wiki_audit(node, request.user.id, "publish")
         if previous_html != node.description_html or previous_json != node.description_json:
             _remember_visit(workspace, request.user, node, entity_name="wiki_edit")
         if previous_html != node.description_html:
@@ -155,6 +157,7 @@ class WikiNodeVersionEndpoint(BaseAPIView):
         node.description_html = version.description_html
         node.description_json = version.description_json
         node.save()
+        record_wiki_audit(node, request.user.id, "restore_version")
         if previous_html != node.description_html:
             record_wiki_version(node, previous_html, request.user.id)
             mark_conflicting_change_requests(node)
@@ -179,6 +182,9 @@ class WikiNodeStateEndpoint(BaseAPIView):
         if not _is_creator(node, request.user):
             return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
 
+        if "archived" in request.data and node.critical_signers and workspace.owner_id != request.user.id:
+            return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
+
         was_locked = node.is_locked
         was_archived = node.archived_at is not None
         if "is_locked" in request.data:
@@ -190,6 +196,10 @@ class WikiNodeStateEndpoint(BaseAPIView):
 
             node.archived_at = timezone.now() if request.data.get("archived") else None
         node.save()
+        if was_locked != node.is_locked:
+            record_wiki_audit(node, request.user.id, "lock" if node.is_locked else "unlock")
+        if was_archived != bool(node.archived_at):
+            record_wiki_audit(node, request.user.id, "archive" if node.archived_at else "unarchive")
         if node.node_type == WikiNode.FILE:
             from plane.utils.wiki_notify import notify_open_change_authors
 
@@ -237,6 +247,7 @@ class WikiNodeDuplicateEndpoint(BaseAPIView):
             view_props=node.view_props,
         )
         record_wiki_version(copy, "", request.user.id)
+        record_wiki_audit(copy, request.user.id, "duplicate")
         return Response(_serialize_node(copy, request.user, "editable"), status=status.HTTP_201_CREATED)
 
 

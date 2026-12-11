@@ -4,6 +4,7 @@
 
 from plane.api.middleware.api_authentication import APIKeyAuthentication
 from plane.api.rate_limit import ApiKeyRateThrottle
+from plane.app.views.wiki.audit import WikiAuditEndpoint
 from plane.app.views.wiki.base import (
     WikiNodeEndpoint,
     WikiNodeRestoreEndpoint,
@@ -79,4 +80,9 @@ class WikiChangeDetailTokenEndpoint(WikiTokenMixin, WikiChangeRequestDetailEndpo
 
 
 class WikiTrashPreviewTokenEndpoint(WikiTokenMixin, WikiNodePermanentDeleteEndpoint):
+    http_method_names = ["get", "delete", "head", "options"]
+
+
+class WikiAuditTokenEndpoint(WikiTokenMixin, WikiAuditEndpoint):
     http_method_names = ["get", "head", "options"]
+    allow_delegate = True

@@ -20,7 +20,10 @@ from plane.api.views.wiki import (
 )
 
 
+from plane.api.views.wiki import WikiAuditTokenEndpoint
+
 urlpatterns = [
+    path("workspaces/<str:slug>/wiki/audit/", WikiAuditTokenEndpoint.as_view()),
     path(
         "workspaces/<str:slug>/wiki/nodes/",
         WikiNodeTokenEndpoint.as_view(http_method_names=["get", "post", "head", "options"]),

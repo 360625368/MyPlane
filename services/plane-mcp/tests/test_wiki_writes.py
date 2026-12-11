@@ -136,6 +136,8 @@ CASES = [
         f"nodes/{NODE}/changes/{OTHER}/",
         {"action": "merge", "approval_basis": "proposal", "include_content": False},
     ),
+    ("list_wiki_audit_log", {"node_id": NODE, "page": 2}, "GET", "audit/", None),
+    ("permanently_delete_wiki_node", {"node_id": NODE, "confirmed": True}, "DELETE", f"trash/{NODE}/", None),
     ("list_wiki_trash", {}, "GET", "trash/", None),
     ("list_wiki_versions", {"node_id": NODE}, "GET", f"nodes/{NODE}/versions/", None),
     ("get_wiki_access", {"node_id": NODE}, "GET", f"nodes/{NODE}/access/", None),
@@ -162,6 +164,8 @@ def test_wiki_tool_routes(tool, args, method, path, body):
         request = requests[0]
         assert request.method == method
         assert request.url.path == f"/api/v1/workspaces/team/wiki/{path}"
+        if tool == "list_wiki_audit_log":
+            assert dict(request.url.params) == {"node_id": NODE, "page": "2"}
         if tool == "list_wiki_changes":
             assert dict(request.url.params) == (
                 {} if args.get("include_content") else {"include_content": "false", "page": "1"}

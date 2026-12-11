@@ -133,6 +133,8 @@ resource 取值：project、work_item、comment、link、cycle、module、state�
 
 `create_wiki_change` 和 `act_on_wiki_change` 默认返回 ID、状态、权限、审批信息和冲突数量。传入 `include_content=true` 可获取正文和合并计划。
 
+工作区所有者可在 Wiki「操作日志」中按节点和日期查询，并填写 AI 账号的工作区成员用户 ID，授权该账号通过 MCP 只读查询。清空并保存可撤销授权。`list_wiki_audit_log` 可选 `node_id`，默认读取最近 20 条，按 `next_page` 传入 `page` 继续读取。`permanently_delete_wiki_node` 仅限工作区所有者，且须传 `confirmed=true`。
+
 配套读取工具：`list_wiki_trash` 查看自己的回收站；`list_wiki_versions` 查看历史；`get_wiki_access` 查看节点授权（创建者）；`list_wiki_changes` 默认每页最多返回三条申请摘要，按 `next_page` 继续读取。传 `include_content=true` 查看正文和合并计划。创建者能查看该文档所有申请，其他成员只能查看自己的申请。
 
 直接发布正文仅允许创建者；可编辑成员通过修改申请提交。`return` 必须填写 comment。`merge` 遇到冲突时先读取合并计划，再按用户选择传入 `resolutions=[{"id":"<冲突块ID>","choice":"current或draft或custom"}]`；custom 需附 block。可选的合并后 HTML/JSON 必须成对提供。409 上游响应不会直接返回完整错误体，可通过 `list_wiki_changes(include_content=true)` 获取最新计划。

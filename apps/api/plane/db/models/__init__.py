@@ -49,7 +49,15 @@ from .issue import (
 from .module import Module, ModuleIssue, ModuleLink, ModuleMember, ModuleUserProperties
 from .notification import EmailNotificationLog, Notification, UserNotificationPreference
 from .page import Page, PageLabel, PageLog, ProjectPage, PageVersion
-from .wiki import WikiChangeRequest, WikiComment, WikiNode, WikiNodePermission, WikiNodeVersion
+from .wiki import (
+    WikiAuditDelegate,
+    WikiAuditEvent,
+    WikiChangeRequest,
+    WikiComment,
+    WikiNode,
+    WikiNodePermission,
+    WikiNodeVersion,
+)
 from .project import (
     Project,
     ProjectBaseModel,

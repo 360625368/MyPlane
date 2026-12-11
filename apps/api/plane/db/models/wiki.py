@@ -211,3 +211,24 @@ class WikiComment(BaseModel):
     class Meta:
         db_table = "wiki_comments"
         ordering = ("created_at", "id")
+
+
+class WikiAuditEvent(models.Model):
+    workspace = models.ForeignKey("db.Workspace", on_delete=models.CASCADE)
+    node_id = models.UUIDField()
+    node_name = models.CharField(max_length=255)
+    actor_id = models.UUIDField()
+    action = models.CharField(max_length=32)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["workspace", "-created_at", "-id"], name="wiki_audit_workspace_time"),
+            models.Index(fields=["workspace", "node_id", "-created_at", "-id"], name="wiki_audit_node_time"),
+        ]
+
+
+class WikiAuditDelegate(models.Model):
+    workspace = models.OneToOneField("db.Workspace", on_delete=models.CASCADE)
+    owner_id = models.UUIDField()
+    member_id = models.UUIDField()

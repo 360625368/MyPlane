@@ -398,20 +398,13 @@ class TestWikiNodes:
             workspace=workspace, parent=folder, owned_by=member, name="Draft", node_type=WikiNode.FILE
         )
         url = f"/api/workspaces/{workspace.slug}/wiki/trash/{folder.id}/"
-        assert session_client.delete(url).status_code == status.HTTP_404_NOT_FOUND
-
+        assert session_client.delete(url).status_code == status.HTTP_403_FORBIDDEN
         WikiNode.objects.filter(id=folder.id).delete()
+        assert session_client.delete(url).status_code == status.HTTP_403_FORBIDDEN
+
+        session_client.force_authenticate(user=workspace.owner)
         assert session_client.delete(url).status_code == status.HTTP_409_CONFLICT
-
         WikiNode.objects.filter(id=child.id).delete()
-        other = _member(workspace, 15)
-        session_client.force_authenticate(user=other)
-        assert session_client.delete(url).status_code == status.HTTP_404_NOT_FOUND
-
-        session_client.force_authenticate(user=member)
-        WikiNode.all_objects.filter(id=child.id).update(owned_by=other)
-        assert session_client.delete(url).data["error"] == "folder_has_other_creators"
-        WikiNode.all_objects.filter(id=child.id).update(owned_by=member)
         assert session_client.delete(url).status_code == status.HTTP_204_NO_CONTENT
         assert not WikiNode.all_objects.filter(id__in=[folder.id, child.id]).exists()
         restore_url = f"/api/workspaces/{workspace.slug}/wiki/nodes/{folder.id}/restore/"
@@ -882,11 +875,14 @@ class TestWikiConflict:
         node_id = _file(session_client, workspace, "Versions")
         node_url = f"/api/workspaces/{workspace.slug}/wiki/nodes/{node_id}/"
         changes_url = node_url + "changes/"
-        assert session_client.patch(
-            node_url + "description/",
-            {"description_html": "<p>Version 1</p>", "description_json": _doc(_paragraph("v", "Version 1"))},
-            format="json",
-        ).status_code == 200
+        assert (
+            session_client.patch(
+                node_url + "description/",
+                {"description_html": "<p>Version 1</p>", "description_json": _doc(_paragraph("v", "Version 1"))},
+                format="json",
+            ).status_code
+            == 200
+        )
         _grant(session_client, workspace, node_id, author, "editable")
 
         for version in (2, 3):
@@ -1511,3 +1507,70 @@ def test_wiki_block_patch_through_token_api(session_client, workspace, create_us
     after_merge = creator_client.get(node_url).data
     assert after_merge["description_html"] == draft_html.replace("<p>开头</p>", "<p>新开头</p>")
     assert after_merge["description_json"]["content"][1:] == draft_blocks[1:]
+
+
+@pytest.mark.contract
+def test_critical_creator_cannot_move_set_access_archive_or_rename(workspace, wiki_permission_client):
+    base, client_for = wiki_permission_client
+    creator, signer = _member(workspace, 15), _member(workspace, 15)
+    owner_client, creator_client = client_for(workspace.owner), client_for(creator)
+    root = ensure_wiki_root(workspace)
+    folder = WikiNode.objects.create(
+        workspace=workspace, parent=root, owned_by=creator, name="Target", node_type=WikiNode.FOLDER
+    )
+    for critical in (False, True):
+        node = WikiNode.objects.create(
+            workspace=workspace,
+            parent=root,
+            owned_by=creator,
+            name="Master",
+            node_type=WikiNode.FILE,
+            critical_signers=[str(signer.id)] if critical else [],
+        )
+        url = base + f"nodes/{node.id}/"
+        for method, path, data in (
+            ("patch", "", {"parent_id": str(folder.id)}),
+            ("put", "access/", {"member_id": str(signer.id), "access": "visible"}),
+            ("post", "state/", {"archived": True}),
+            ("post", "state/", {"archived": False}),
+            ("patch", "", {"name": "Renamed"}),
+        ):
+            result = getattr(creator_client, method)(url + path, data, format="json")
+            assert result.status_code == (403 if critical else 200), result.data
+            if critical:
+                assert getattr(owner_client, method)(url + path, data, format="json").status_code == 200
+
+
+@pytest.mark.contract
+def test_wiki_audit_delegate_reads_creation_and_trash_events_after_permanent_delete(workspace, wiki_permission_client):
+    base, client_for = wiki_permission_client
+    member = _member(workspace, 15)
+    owner_client, member_client = client_for(workspace.owner), client_for(member)
+    root = ensure_wiki_root(workspace)
+    folder = WikiNode.objects.create(
+        workspace=workspace, parent=root, owned_by=member, name="Folder", node_type=WikiNode.FOLDER
+    )
+    created = member_client.post(
+        base + "nodes/", {"parent_id": str(folder.id), "name": "Sample", "node_type": "file"}, format="json"
+    )
+    assert created.status_code == 201
+    node_id = created.data["id"]
+    assert member_client.delete(base + f"nodes/{node_id}/").status_code == 204
+    trash = base + f"trash/{node_id}/"
+    assert member_client.delete(trash).status_code == 403
+    query = base + f"audit/?node_id={node_id}"
+    assert member_client.get(query).status_code == 403
+    web_owner = APIClient()
+    web_owner.force_authenticate(user=workspace.owner)
+    assert (
+        web_owner.put(
+            f"/api/workspaces/{workspace.slug}/wiki/audit/", {"member_id": str(member.id)}, format="json"
+        ).status_code
+        == 204
+    )
+    token = "/api/v1/" in base
+    assert member_client.get(query).status_code == (200 if token else 403)
+    assert owner_client.delete(trash).status_code == 204
+    audit = (member_client if token else owner_client).get(query).data["results"]
+    assert [event["action"] for event in audit] == ["permanent_delete", "delete", "create"]
+    assert [str(event["actor_id"]) for event in audit] == [str(workspace.owner_id), str(member.id), str(member.id)]
