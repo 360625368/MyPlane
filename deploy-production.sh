@@ -9,8 +9,8 @@
 #
 # From a workstation this script SSHes to the server and runs there.
 # On the server, run it again with --remote (the SSH path does that for you).
-# Pass --build to rebuild Plane application images before restarting.
-# When configured, the independent MCP service is rebuilt on every release.
+# Workstation releases build and upload a compressed image bundle.
+# For a manual server-side release, --remote --build builds on the server.
 # New host: initialize a fresh PostgreSQL volume. No database or data
 # migration from the previous server is required. Django still initializes
 # the database schema before the API starts.
@@ -31,13 +31,64 @@ if [[ "${1:-}" != "--remote" ]]; then
   if [[ -n "$DEPLOY_SSH_INTERFACE" ]]; then
     ssh_args+=(-B "$DEPLOY_SSH_INTERFACE")
   fi
-  printf -v remote_command 'DEPLOY_HOST=%q DEPLOY_DIR=%q DEPLOY_BRANCH=%q bash -s -- --remote' \
-    "$DEPLOY_HOST" "$DEPLOY_DIR" "$DEPLOY_BRANCH"
-  for arg in "$@"; do
-    printf -v remote_arg ' %q' "$arg"
-    remote_command+="$remote_arg"
-  done
-  exec ssh "${ssh_args[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" "$remote_command" < "$0"
+  if [[ "$#" -gt 1 || ( "$#" -eq 1 && "$1" != --build ) ]]; then
+    echo "Usage: $0 [--build]" >&2
+    exit 2
+  fi
+
+  script_dir=$(cd "$(dirname "$0")" && pwd)
+  cd "$script_dir"
+  release_commit=$(git rev-parse HEAD)
+  if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+    echo "Commit tracked changes before packaging a release." >&2
+    exit 1
+  fi
+
+  target="${DEPLOY_USER}@${DEPLOY_HOST}"
+  printf -v check_ref 'git ls-remote --exit-code https://github.com/360625368/MyPlane.git %q' "refs/heads/$DEPLOY_BRANCH"
+  ssh "${ssh_args[@]}" "$target" "$check_ref" |
+    awk -v commit="$release_commit" '$1 == commit { found = 1 } END { exit !found }' || {
+      echo "Push the release commit to $DEPLOY_BRANCH before packaging." >&2
+      exit 1
+    }
+  machine=$(ssh "${ssh_args[@]}" "$target" 'uname -m')
+  case "$machine" in
+    x86_64) platform=linux/amd64 ;;
+    aarch64|arm64) platform=linux/arm64 ;;
+    *) echo "Unsupported production architecture: $machine" >&2; exit 1 ;;
+  esac
+
+  bundle_dir=$(mktemp -d)
+  trap 'rm -rf "$bundle_dir"' EXIT
+  bundle="$bundle_dir/plane-$release_commit.tar.gz"
+  mkdir "$bundle_dir/source"
+  git archive "$release_commit" | tar -xf - -C "$bundle_dir/source"
+  cd "$bundle_dir/source"
+  images=()
+  while read -r image dockerfile context; do
+    docker buildx build --platform "$platform" --load --tag "$image" \
+      --label "org.opencontainers.image.revision=$release_commit" --file "$dockerfile" "$context" </dev/null
+    images+=("$image")
+  done <<'IMAGES'
+plane-backend:local apps/api/Dockerfile.api apps/api
+plane-web:latest apps/web/Dockerfile.web .
+plane-admin:latest apps/admin/Dockerfile.admin .
+plane-space:latest apps/space/Dockerfile.space .
+plane-live:latest apps/live/Dockerfile.live .
+plane-proxy:latest apps/proxy/Dockerfile.ce apps/proxy
+plane-mcp-mcp:latest services/plane-mcp/Dockerfile services/plane-mcp
+IMAGES
+  docker save "${images[@]}" | gzip -1 > "$bundle"
+  checksum=$(shasum -a 256 "$bundle" | awk '{print $1}')
+  remote_bundle=$(ssh "${ssh_args[@]}" "$target" 'mktemp /var/tmp/plane-release.XXXXXXXX')
+  printf -v cleanup_command 'rm -f -- %q' "$remote_bundle"
+  trap 'ssh "${ssh_args[@]}" "$target" "$cleanup_command" </dev/null || true; rm -rf "$bundle_dir"' EXIT
+  printf -v upload_command 'cat > %q' "$remote_bundle"
+  ssh "${ssh_args[@]}" "$target" "$upload_command" < "$bundle"
+  printf -v remote_command 'DEPLOY_HOST=%q DEPLOY_DIR=%q DEPLOY_BRANCH=%q DEPLOY_BUNDLE=%q DEPLOY_CHECKSUM=%q DEPLOY_COMMIT=%q bash -s -- --remote' \
+    "$DEPLOY_HOST" "$DEPLOY_DIR" "$DEPLOY_BRANCH" "$remote_bundle" "$checksum" "$release_commit"
+  ssh "${ssh_args[@]}" "$target" "$remote_command" < "$bundle_dir/source/deploy-production.sh"
+  exit 0
 fi
 shift
 
@@ -58,9 +109,23 @@ fi
 
 cd "$DEPLOY_DIR"
 
+exec 9>.production-deploy.lock
+flock -n 9 || { echo "Another production release is running." >&2; exit 1; }
+
 if [[ -d .git ]]; then
   git checkout "$DEPLOY_BRANCH"
   git pull --ff-only origin "$DEPLOY_BRANCH"
+fi
+
+if [[ -n "${DEPLOY_BUNDLE:-}" ]]; then
+  if [[ "$(git rev-parse HEAD)" != "$DEPLOY_COMMIT" ]]; then
+    echo "Production checkout does not match the release bundle commit." >&2
+    exit 1
+  fi
+  printf '%s  %s\n' "$DEPLOY_CHECKSUM" "$DEPLOY_BUNDLE" | sha256sum --check --status
+  sudo docker load --input "$DEPLOY_BUNDLE"
+  rm -f -- "$DEPLOY_BUNDLE"
+  BUILD=0
 fi
 
 PUBLIC_HOST="$DEPLOY_HOST"
@@ -319,10 +384,10 @@ if [[ "$BUILD" -eq 1 ]]; then
     "${compose[@]}" build "$service"
   done
 fi
-"${compose[@]}" up -d plane-db plane-redis plane-mq plane-minio
+"${compose[@]}" up -d --no-build plane-db plane-redis plane-mq plane-minio
 # Initialize/update the schema on this server's database only.
 "${compose[@]}" run --rm --no-deps -T migrator </dev/null
-"${compose[@]}" up -d api
+"${compose[@]}" up -d --no-build api
 echo "Waiting for the API container before starting web and proxy..."
 api_ready=0
 for _ in $(seq 1 60); do
@@ -338,7 +403,7 @@ if [[ "$api_ready" -ne 1 ]]; then
   exit 1
 fi
 
-"${compose[@]}" up -d web admin space worker beat-worker live proxy
+"${compose[@]}" up -d --no-build web admin space worker beat-worker live proxy
 
 echo "Waiting for the instance API on the web and API ports..."
 ready=0
@@ -383,11 +448,60 @@ fi
 
 mcp_dir="$DEPLOY_DIR/services/plane-mcp"
 if [[ -f "$mcp_dir/.env" ]]; then
-  echo "Rebuilding and updating the MCP service..."
+  echo "Updating the MCP service..."
   (
     cd "$mcp_dir"
-    sudo docker compose up -d --build --no-deps --wait --wait-timeout 60 mcp </dev/null
+    mcp_build=--build
+    if [[ -n "${DEPLOY_BUNDLE:-}" ]]; then
+      mcp_build=--no-build
+    fi
+    sudo docker compose up -d "$mcp_build" --no-deps --wait --wait-timeout 60 mcp </dev/null
   )
+  if [[ -n "$PUBLIC_HTTPS_URL" ]]; then
+    echo "Checking the public MCP endpoint..."
+    mcp_ready=0
+    for _ in $(seq 1 15); do
+      if [[ "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$PUBLIC_HTTPS_URL/mcp")" == 401 ]]; then
+        mcp_ready=1
+        break
+      fi
+      sleep 2
+    done
+    if [[ "$mcp_ready" -ne 1 ]]; then
+      echo "Public MCP endpoint did not return the expected authentication challenge." >&2
+      exit 1
+    fi
+    if [[ -s "$mcp_dir/.deploy-token" ]]; then
+      (
+        cd "$mcp_dir"
+        sudo docker compose exec -T mcp /app/.venv/bin/python -c '
+import asyncio
+import sys
+
+import httpx
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+
+async def check():
+    headers = {"Authorization": "Bearer " + sys.stdin.read().strip()}
+    async with (
+        httpx.AsyncClient(headers=headers) as client,
+        streamable_http_client(sys.argv[1], http_client=client) as (read, write, _),
+    ):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            if not (await session.list_tools()).tools:
+                raise SystemExit("Public MCP tools/list returned no tools.")
+
+
+asyncio.run(asyncio.wait_for(check(), timeout=30))
+' "$PUBLIC_HTTPS_URL/mcp" < .deploy-token
+      )
+    else
+      echo "Authenticated MCP tools/list check skipped (no services/plane-mcp/.deploy-token)."
+    fi
+  fi
 fi
 
 echo "Plane is up."
