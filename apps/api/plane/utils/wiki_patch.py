@@ -36,6 +36,7 @@ class _BlockSpans(HTMLParser):
         self.lines = [0, *(i + 1 for i, char in enumerate(html) if char == "\n")]
         self.stack = []
         self.spans = []
+        self.rows = []
         self.feed(html)
         self.close()
         if self.stack:
@@ -60,8 +61,12 @@ class _BlockSpans(HTMLParser):
         if not self.stack or self.stack[-1][0] != tag:
             raise WikiPatchError("Unbalanced HTML block")
         _, start = self.stack.pop()
-        if not self.stack:
-            self.spans.append((start, self.html.index(">", self._offset()) + 1))
+        if not self.stack or tag == "tr":
+            span = (start, self.html.index(">", self._offset()) + 1)
+            if not self.stack:
+                self.spans.append(span)
+            elif self.stack[0][0] == "table" and len(self.stack) <= 2:
+                self.rows.append(span)
 
     def handle_data(self, data):
         if not self.stack and data.strip():
@@ -101,7 +106,39 @@ def _editor_block(tag, *, block_id=None, top_level=True):
         attrs["level"] = HEADINGS[tag.name]
     else:
         kind = BLOCK_TYPES.get(tag.name)
-    if kind in ("heading", "paragraph"):
+    if tag.name == "table":
+        kind = "table"
+        rows = [
+            row
+            for child in _children(tag)
+            for row in (_children(child) if child.name in ("thead", "tbody", "tfoot") else [child])
+        ]
+        if not rows or any(row.name != "tr" for row in rows):
+            raise WikiPatchError("Tables must contain rows")
+        content = [_editor_block(row, top_level=False) for row in rows]
+    elif tag.name == "tr" and not top_level:
+        kind = "tableRow"
+        cells = _children(tag)
+        if not cells or any(cell.name not in ("td", "th") for cell in cells):
+            raise WikiPatchError("Rows must contain table cells")
+        content = [_editor_block(cell, top_level=False) for cell in cells]
+    elif tag.name in ("td", "th") and not top_level:
+        kind = "tableCell" if tag.name == "td" else "tableHeader"
+        allowed.update(("colspan", "rowspan", "colwidth"))
+        try:
+            attrs.update({name: int(tag.get(name, "1")) for name in ("colspan", "rowspan")})
+            if tag.has_attr("colwidth"):
+                attrs["colwidth"] = [int(width) for width in tag["colwidth"].split(",")]
+            if min(attrs["colspan"], attrs["rowspan"]) < 1:
+                raise ValueError
+        except ValueError:
+            raise WikiPatchError("Invalid table cell dimensions") from None
+        items = _children(tag, allow_inline=True)
+        if items and all(isinstance(item, Tag) and item.name in BLOCK_TYPES and item.name != "li" for item in items):
+            content = [_editor_block(item, top_level=False) for item in items]
+        else:
+            content = [{"type": "paragraph", "content": [item for child in tag.children for item in _inline(child)]}]
+    elif kind in ("heading", "paragraph"):
         content = [item for child in tag.children for item in _inline(child)]
     elif kind in ("orderedList", "bulletList"):
         allowed.update(("start", "type") if kind == "orderedList" else ())
@@ -125,7 +162,7 @@ def _editor_block(tag, *, block_id=None, top_level=True):
         else:
             content = [{"type": "paragraph", "content": [item for child in tag.children for item in _inline(child)]}]
     else:
-        raise WikiPatchError("Use paragraphs, headings or lists in replacement HTML")
+        raise WikiPatchError("Use paragraphs, headings, lists or tables in replacement HTML")
     if tag.attrs.keys() - allowed:
         raise WikiPatchError("Unsupported attributes in replacement HTML")
     return {"type": kind, **({"attrs": attrs} if attrs else {}), **({"content": content} if content else {})}
@@ -156,6 +193,17 @@ def legacy_wiki_blocks(fragments):
     return blocks
 
 
+def _row_text(tag):
+    return tag.get_text(), "\t".join(cell.get_text(strip=True) for cell in _children(tag))
+
+
+def _row_structure(row):
+    return [
+        (cell["type"], *(cell.get("attrs", {}).get(key, 1) for key in ("colspan", "rowspan")))
+        for cell in row.get("content", [])
+    ]
+
+
 def _single_match(source, original, index):
     offset = source.find(original)
     if offset < 0:
@@ -171,7 +219,8 @@ def patch_wiki_blocks(html, document, edits):
         raise WikiPatchError("Supply a non-empty edits array", reason="empty_edits")
     html = html or "<p></p>"
     try:
-        spans = _BlockSpans(html).spans
+        parsed = _BlockSpans(html)
+        spans = parsed.spans
     except WikiPatchError as exc:
         raise WikiPatchError(f"could not parse source HTML ({exc})", index=1, reason="source_html") from exc
     originals = [html[start:end] for start, end in spans]
@@ -189,6 +238,10 @@ def patch_wiki_blocks(html, document, edits):
     ends = {end: i + 1 for i, (_, end) in enumerate(spans)}
     replacements = []
     texts = None
+    table_rows = defaultdict(list)
+    for block_index, (start, end) in enumerate(spans):
+        if blocks[block_index].get("type") == "table":
+            table_rows[block_index] = [row for row in parsed.rows if start < row[0] < end]
     for index, edit in enumerate(edits, start=1):
         if not isinstance(edit, dict) or not isinstance(edit.get("original"), str) or not edit["original"].strip():
             raise WikiPatchError("original must be a non-empty string", index=index, reason="empty_original")
@@ -197,6 +250,45 @@ def patch_wiki_blocks(html, document, edits):
             raise WikiPatchError(
                 "replacement must be non-empty and at most 10 MB", index=index, reason="invalid_replacement"
             )
+        if replacement.lstrip().lower().startswith("<tr") and not original.lstrip().startswith("<"):
+            matches = [
+                (block_index, row_index, start, end)
+                for block_index, rows in table_rows.items()
+                for row_index, (start, end) in enumerate(rows)
+                if original in _row_text(_tag(html[start:end]))
+            ]
+            if len(matches) != 1:
+                reason = "original_repeated" if matches else "original_not_found"
+                raise WikiPatchError("original must match exactly one table row", index=index, reason=reason)
+            first, row_index, start, end = matches[0]
+            try:
+                row_spans = _BlockSpans(replacement).spans
+                tag = _tag(replacement)
+                if (
+                    len(row_spans) != 1
+                    or tag.name != "tr"
+                    or tag.has_attr("data-id")
+                    or tag.find(attrs={"data-id": True})
+                ):
+                    raise WikiPatchError("Supply one table row without data-id")
+                row = _editor_block(tag, top_level=False)
+                table = blocks[first]
+                rows = table.get("content", [])
+                if len(rows) != len(table_rows[first]):
+                    raise WikiPatchError("HTML and editor table structure differ")
+                previous = rows[row_index]
+                if _row_structure(previous) != _row_structure(row):
+                    raise WikiPatchError("Replacement must preserve cell types and spans")
+                row = {
+                    **previous,
+                    "content": [
+                        {**old, "content": new["content"]} for old, new in zip(previous["content"], row["content"])
+                    ],
+                }
+            except WikiPatchError as exc:
+                raise WikiPatchError(str(exc), index=index, reason="replacement_html") from exc
+            replacements.append((first, first + 1, index, replacement, (row_index, start, end, row)))
+            continue
         if original.lstrip().startswith("<"):
             offset = _single_match(html, original, index)
             first, last = starts.get(offset), ends.get(offset + len(original))
@@ -221,14 +313,23 @@ def patch_wiki_blocks(html, document, edits):
             last = first + 1
         if not replacement.lstrip().startswith("<"):
             replacement = f"<p>{escape(replacement, quote=False)}</p>"
-        replacements.append((first, last, index, replacement))
+        replacements.append((first, last, index, replacement, None))
 
-    replacements.sort()
+    replacements.sort(key=lambda edit: (edit[0], edit[4][1] if edit[4] else -1))
     for left, right in zip(replacements, replacements[1:]):
-        if right[0] < left[1]:
+        distinct_rows = left[4] and right[4] and left[4][1] != right[4][1]
+        if right[0] < left[1] and not distinct_rows:
             raise WikiPatchError("Edits must target disjoint blocks", index=max(left[2], right[2]), reason="overlap")
 
-    for first, last, index, replacement in reversed(replacements):
+    for first, last, index, replacement, row_edit in reversed(replacements):
+        if row_edit is not None:
+            row_index, start, end, row = row_edit
+            html = html[:start] + replacement + html[end:]
+            table = blocks[first]
+            rows = list(table["content"])
+            rows[row_index] = row
+            blocks = [*blocks[:first], {**table, "content": rows}, *blocks[last:]]
+            continue
         new_html = []
         new_blocks = []
         reusable = defaultdict(deque)

@@ -86,3 +86,21 @@ it("isolates pending edits, late loads and stale editor callbacks when switching
   expect(saveDescription).toHaveBeenCalledTimes(1);
   expect(editors.has("B")).toBe(false);
 });
+
+it("does not publish when opening adds editor classes and null defaults", async () => {
+  saveDescription.mockClear();
+  retrieve.mockResolvedValue({ ...file("D"), description_html: "<p>Published</p>" });
+  const { unmount } = render(<WikiDocument workspaceSlug="team" nodeId="D" onChanged={vi.fn(async () => {})} />);
+  await screen.findByTestId("editor");
+  act(() =>
+    editors
+      .get("D")!
+      .onChange(
+        { type: "doc", content: [{ type: "paragraph", attrs: { textAlign: null } }] },
+        '<p class="editor" data-id="generated">Published</p>',
+        {}
+      )
+  );
+  unmount();
+  expect(saveDescription).not.toHaveBeenCalled();
+});

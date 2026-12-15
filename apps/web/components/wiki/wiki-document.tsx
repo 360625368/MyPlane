@@ -32,6 +32,19 @@ import { WorkspaceService } from "@/services/workspace.service";
 const wikiService = new WikiService();
 const workspaceService = new WorkspaceService();
 
+const sameWikiEditorHtml = (left: string, right: string): boolean => {
+  const normalize = (html: string) => {
+    const template = document.createElement("template");
+    template.innerHTML = html || "<p></p>";
+    template.content.querySelectorAll("[class], [data-id]").forEach((element) => {
+      element.removeAttribute("class");
+      element.removeAttribute("data-id");
+    });
+    return template.innerHTML;
+  };
+  return left === right || normalize(left) === normalize(right);
+};
+
 const editorValue = (json?: object, html?: string): JSONContent | string =>
   json && Object.keys(json).length > 0 ? (json as JSONContent) : html || "";
 
@@ -86,7 +99,7 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
 
   const initialDocument = useRef({ node: initialNode, revision: permissionsRevision });
   const active = useRef(true);
-  const serverHtml = useRef("");
+  const serverHtml = useRef(initialNode?.id === nodeId ? initialNode.description_html || "" : "");
   const pendingSave = useRef<{ html: string; json: object; base: string } | null>(null);
   const saveInFlight = useRef<Promise<void> | null>(null);
   const ignorePublish = useRef(false);
@@ -132,6 +145,7 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
     const pending = pendingSave.current;
     if (!pending || ignorePublish.current) return;
     pendingSave.current = null;
+    if (sameWikiEditorHtml(pending.html, serverHtml.current)) return;
     const request = wikiService
       .saveDescription(workspaceSlug, nodeId, {
         description_html: pending.html,

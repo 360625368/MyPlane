@@ -235,7 +235,9 @@ def register_wiki_tools(server: FastMCP, client: PlaneClient, workspace: str) ->
     async def patch_wiki_change(node_id: UUID, change_id: UUID, edits: list[WikiBlockEdit]) -> Any:
         """Edit your draft or returned change request. Each original must occur exactly once.
         Use the full plain text of a top-level block or exact HTML spanning complete blocks.
-        Replacements accept plain text or HTML paragraphs, headings and lists. To insert
+        Replacements accept plain text or HTML paragraphs, headings, lists and tables.
+        To edit a single table row, use its full plain text (or tab-separated cells) as
+        original and supply one HTML <tr> with the same cell types and spans. To insert
         after a block, use its exact HTML as original and start replacement with that same
         HTML followed by the new blocks. All edits apply to the same snapshot and must
         be disjoint. If any edit fails, the draft is unchanged.

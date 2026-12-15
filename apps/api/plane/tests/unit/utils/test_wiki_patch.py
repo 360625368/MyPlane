@@ -47,3 +47,37 @@ def test_legacy_html_insertion_keeps_unchanged_merge_blocks():
 def test_rejects_invalid_block_edits(edits, error):
     with pytest.raises(WikiPatchError, match=error):
         patch_wiki_blocks("<p>One</p><p>Two</p>", {}, edits)
+
+
+def test_patch_table_row_preserves_other_rows_and_table():
+    header = "<tr><th><p>Asset</p></th><th><p>Quantity</p></th></tr>"
+    row = "<tr><td><p>Gold</p></td><td><p>12</p></td></tr>"
+    replacement = "<tr><td><p>Gold</p></td><td><p>15</p></td></tr>"
+    html = f'<table data-id="positions"><tbody>{header}{row}</tbody></table>'
+    updated, doc = patch_wiki_blocks(html, {}, [{"original": "Gold\t12", "replacement": replacement}])
+    assert updated == html.replace(row, replacement)
+    table = doc["content"][0]
+    assert table["attrs"]["id"] == "positions"
+    assert table["content"][0]["content"][0]["type"] == "tableHeader"
+    assert table["content"][1]["content"][1]["content"][0]["content"][0]["text"] == "15"
+
+
+def test_patch_accepts_a_complete_html_table():
+    html = "<table><tbody><tr><td><p>Value</p></td></tr></tbody></table>"
+    updated, doc = patch_wiki_blocks("<p>Old</p>", {}, [{"original": "Old", "replacement": html}])
+    assert "<tbody><tr><td><p>Value</p></td></tr></tbody></table>" in updated
+    assert doc["content"][0]["type"] == "table"
+
+
+def test_merge_ignores_editor_class_and_null_defaults_but_keeps_text_alignment():
+    base = {"type": "paragraph", "attrs": {"id": "a"}, "content": [{"type": "text", "text": "Before"}]}
+    draft = {**base, "content": [{"type": "text", "text": "After"}]}
+    current = {**base, "attrs": {"id": "a", "class": "editor", "textAlign": None}}
+    plan = plan_merge([base], "<p>Before</p>", [current], '<p class="editor">Before</p>', [draft], "<p>After</p>")
+    assert plan["conflicts"] == []
+    assert plan["html"] == "<p>After</p>"
+    current["attrs"]["textAlign"] = "right"
+    plan = plan_merge(
+        [base], "<p>Before</p>", [current], '<p style="text-align:right">Before</p>', [draft], "<p>After</p>"
+    )
+    assert len(plan["conflicts"]) == 1

@@ -5,7 +5,7 @@
 from django.utils import timezone
 
 from plane.db.models import WikiChangeRequest, WikiNodeVersion
-from plane.utils.wiki_merge import plan_merge
+from plane.utils.wiki_merge import plan_merge, same_wiki_html
 
 VERSION_COALESCE_SECONDS = 600
 VERSION_LIMIT = 20
@@ -20,7 +20,7 @@ def mark_conflicting_change_requests(node):
         status__in=(WikiChangeRequest.IN_REVIEW, WikiChangeRequest.CONFLICT),
     )
     for change in reviews:
-        if change.baseline_html == node.description_html:
+        if same_wiki_html(change.baseline_html, node.description_html):
             if change.status == WikiChangeRequest.CONFLICT:
                 change.status = WikiChangeRequest.IN_REVIEW
                 change.save(update_fields=["status", "updated_at"])

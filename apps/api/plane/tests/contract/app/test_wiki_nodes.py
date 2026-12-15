@@ -954,6 +954,17 @@ class TestWikiConflict:
             format="json",
         )
         assert blocked.status_code == status.HTTP_409_CONFLICT
+        changes_url = f"/api/workspaces/{workspace.slug}/wiki/nodes/{node_id}/changes/"
+        change_url = changes_url + f"{change_id}/"
+        listed = session_client.get(changes_url).data[0]
+        assert listed["status"] == "conflict"
+        assert listed["can_merge"]
+        assert listed["conflict_count"] == 1
+        session_client.force_authenticate(user=other)
+        assert session_client.get(changes_url).data[0]["can_withdraw"]
+        assert session_client.post(change_url, {"action": "withdraw"}, format="json").data["status"] == "draft"
+        assert session_client.post(change_url, {"action": "submit"}, format="json").status_code == 200
+        session_client.force_authenticate(user=create_user)
         resolved = session_client.post(
             f"/api/workspaces/{workspace.slug}/wiki/nodes/{node_id}/changes/{change_id}/",
             {

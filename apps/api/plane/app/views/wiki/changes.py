@@ -17,7 +17,7 @@ from plane.db.models import WikiChangeRequest, WikiNode, WikiNodeVersion, Worksp
 from plane.utils.wiki_audit import record_wiki_audit
 from plane.utils.content_validator import validate_html_content
 from plane.utils.wiki_access import EDITABLE, can_view
-from plane.utils.wiki_merge import apply_resolutions, plan_merge
+from plane.utils.wiki_merge import apply_resolutions, plan_merge, same_wiki_html
 from plane.utils.wiki_notify import notify_wiki
 from plane.utils.wiki_patch import WikiPatchError, patch_wiki_blocks
 from plane.utils.wiki_version import mark_conflicting_change_requests, record_wiki_version
@@ -83,19 +83,13 @@ def _load_request(node, user, change_id):
     if change is None:
         return None
     if change.owned_by_id == user.id or (
-        _can_review(node, user) and (_can_publish_or_delete(node, user) or _change_status(change) in REVIEW_STATUSES)
+        _can_review(node, user) and (_can_publish_or_delete(node, user) or change.status in REVIEW_STATUSES)
     ):
         return change
     return None
 
 
 REVIEW_STATUSES = (WikiChangeRequest.IN_REVIEW, WikiChangeRequest.CONFLICT)
-
-
-def _change_status(change):
-    if change.status == WikiChangeRequest.CONFLICT and change.submitted_at is None:
-        return WikiChangeRequest.DRAFT
-    return change.status
 
 
 def _approval_basis(change, node):
@@ -124,7 +118,7 @@ def _proposal(change, node):
 def _merge_plan(change, node, proposal=None):
     proposal = proposal or {}
     # Match the publish path: unchanged published HTML needs no three-way reconciliation.
-    use_current_baseline = bool(proposal) or change.baseline_html == node.description_html
+    use_current_baseline = bool(proposal) or same_wiki_html(change.baseline_html, node.description_html)
     return plan_merge(
         node.description_json if use_current_baseline else change.baseline_json,
         node.description_html if use_current_baseline else change.baseline_html,
@@ -184,7 +178,7 @@ def _merged_details(changes):
 def _serialize_change(
     change, node, user, access, merge_detail=None, *, nodes_by_id=None, include_content=True, count_conflicts=True
 ):
-    change_status = _change_status(change)
+    change_status = change.status
     author = change.owned_by_id == user.id
     publisher = _can_publish_or_delete(node, user, nodes_by_id)
     reviewer = publisher or str(user.id) in node.critical_signers
@@ -207,7 +201,7 @@ def _serialize_change(
         "approval_basis": proposal.get("id"),
         "can_edit": editable_author and change_status in editable_statuses,
         "can_submit": (editable_author or (author and change.is_deletion)) and change_status in editable_statuses,
-        "can_withdraw": author and change_status == WikiChangeRequest.IN_REVIEW,
+        "can_withdraw": author and change_status in REVIEW_STATUSES,
         "can_close": (author or publisher) and open_status,
         "can_return": publisher and active and not change.is_deletion and change_status in REVIEW_STATUSES,
         "can_merge": can_merge and (active or change.is_deletion) and change_status in REVIEW_STATUSES,
@@ -263,9 +257,7 @@ class WikiChangeRequestEndpoint(BaseAPIView):
         if not _can_publish_or_delete(node, request.user, nodes_by_id):
             allowed = Q(owned_by=request.user)
             if str(request.user.id) in node.critical_signers:
-                allowed |= Q(status=WikiChangeRequest.IN_REVIEW) | Q(
-                    status=WikiChangeRequest.CONFLICT, submitted_at__isnull=False
-                )
+                allowed |= Q(status__in=REVIEW_STATUSES)
             changes = changes.filter(allowed)
         open_changes = changes.filter(status__in=WikiChangeRequest.OPEN_STATUSES)
         history = changes.exclude(status__in=WikiChangeRequest.OPEN_STATUSES)[:50]
@@ -284,7 +276,7 @@ class WikiChangeRequestEndpoint(BaseAPIView):
                     "results": [
                         {
                             "id": str(change.id),
-                            "status": _change_status(change),
+                            "status": change.status,
                             "owned_by": str(change.owned_by_id),
                             "submitted_at": change.submitted_at,
                             "updated_at": change.updated_at,
@@ -418,7 +410,7 @@ class WikiChangeRequestDetailEndpoint(BaseAPIView):
             return self._merge(request, workspace, node, access, change)
         elif (
             action == "merge"
-            and _change_status(change) in REVIEW_STATUSES
+            and change.status in REVIEW_STATUSES
             and not node.critical_signers
             and _can_publish_or_delete(node, request.user)
             and (node.is_locked or node.archived_at)
@@ -448,7 +440,7 @@ class WikiChangeRequestDetailEndpoint(BaseAPIView):
                 edited_html, edited_json, invalid = _clean_description(request.data)
                 if invalid:
                     return invalid
-            if change.baseline_html == node.description_html:
+            if same_wiki_html(change.baseline_html, node.description_html):
                 merged_html = edited_html if edited_html is not None else change.description_html
                 merged_json = edited_json if edited_json is not None else change.description_json
             else:

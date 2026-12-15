@@ -263,7 +263,7 @@ export function WikiChanges({
   }, [node.id, publishedHtml, workspaceSlug]);
 
   useEffect(() => {
-    if (!reviewOpen || !canReview || reviewRefresh === 0) return;
+    if (!reviewOpen || !canReview) return;
     let cancelled = false;
     void wikiService.listChanges(workspaceSlug, node.id).then((items) => {
       if (!cancelled) setChanges(items);

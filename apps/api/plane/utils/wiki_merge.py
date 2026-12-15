@@ -5,6 +5,8 @@
 import json
 from html import escape
 
+from bs4 import BeautifulSoup
+
 from plane.utils.wiki_patch import WikiPatchError, legacy_wiki_blocks, wiki_html_blocks
 
 
@@ -61,10 +63,34 @@ def _insert(order, side_keys):
     return result
 
 
+def _content_value(value):
+    if isinstance(value, list):
+        return [_content_value(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    normalized = dict(value)
+    if isinstance(attrs := normalized.get("attrs"), dict):
+        attributes = {key: item for key, item in attrs.items() if item is not None and key != "class"}
+        if attributes:
+            normalized["attrs"] = attributes
+        else:
+            normalized.pop("attrs")
+    return {key: _content_value(item) for key, item in normalized.items()}
+
+
+def same_wiki_html(left, right):
+    def normalize(html):
+        document = BeautifulSoup(html or "", "html.parser")
+        for tag in document.find_all(True):
+            tag.attrs.pop("class", None)
+            tag.attrs.pop("data-id", None)
+        return str(document)
+
+    return left == right or normalize(left) == normalize(right)
+
+
 def _canonical(block):
-    if block is None:
-        return None
-    return json.dumps(block, sort_keys=True, default=str)
+    return json.dumps(_content_value(block), sort_keys=True, default=str)
 
 
 def _plain_text(node):
