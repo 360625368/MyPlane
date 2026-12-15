@@ -315,10 +315,44 @@ EOF
 if [[ "$BUILD" -eq 1 ]]; then
   # Build one service at a time to limit peak memory on small hosts.
   for service in api web admin space live proxy; do
-    "${compose[@]}" build "$service"
+    for attempt in 1 2 3; do
+      if "${compose[@]}" build "$service"; then
+        break
+      fi
+      if [[ "$attempt" -eq 3 ]]; then
+        echo "Failed to build $service after $attempt attempts." >&2
+        exit 1
+      fi
+      echo "Retrying the $service build in $((attempt * 10)) seconds..." >&2
+      sleep "$((attempt * 10))"
+    done
   done
 fi
 "${compose[@]}" up -d plane-db plane-redis plane-mq plane-minio
+# Take a private, verified logical backup before applying schema changes.
+backup_dir="$DEPLOY_DIR/backups"
+backup_path=$(
+  umask 077
+  mkdir -p "$backup_dir"
+  mktemp "$backup_dir/plane-pre-migration-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX.dump"
+)
+if ! "${compose[@]}" exec -T plane-db sh -ec '
+  for attempt in $(seq 1 30); do
+    if pg_isready -q -U "$POSTGRES_USER" -d "$POSTGRES_DB"; then
+      exec pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+    fi
+    sleep 2
+  done
+  echo "PostgreSQL was not ready for the pre-migration backup." >&2
+  exit 1
+' </dev/null >"$backup_path" ||
+   ! "${compose[@]}" exec -T plane-db pg_restore --list <"$backup_path" >/dev/null; then
+  rm -f -- "$backup_path"
+  echo "Pre-migration backup failed." >&2
+  exit 1
+fi
+echo "Pre-migration backup: $backup_path"
+
 # Initialize/update the schema on this server's database only.
 "${compose[@]}" run --rm --no-deps -T migrator </dev/null
 "${compose[@]}" up -d api
