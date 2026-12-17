@@ -1,4 +1,8 @@
-FROM caddy:2.11.7-builder-alpine AS caddy-builder
+# Run Go and xcaddy natively, and emit a binary for the final image platform.
+FROM --platform=$BUILDPLATFORM caddy:2.11.7-builder-alpine AS caddy-builder
+ARG TARGETOS
+ARG TARGETARCH
+ENV GOOS=${TARGETOS} GOARCH=${TARGETARCH} CGO_ENABLED=0
 
 # grpc and otel move together: grpc >= v1.83.0 requires otel v1.44.0, and xcaddy
 # resolves these --with pins in one `go get`, so a stale otel pin makes go walk

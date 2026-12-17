@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1.7
-FROM node:22-alpine AS base
+# Only static assets from these Node stages are copied into the target image.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS base
 
 # Setup pnpm package manager with corepack and configure global bin directory for caching
 ENV PNPM_HOME="/pnpm"
@@ -75,7 +76,11 @@ RUN pnpm turbo run build --filter=web
 # *****************************************************************************
 # STAGE 3: Serve with Caddy
 # *****************************************************************************
-FROM caddy:2.11.7-builder-alpine AS caddy-builder
+# Run Go and xcaddy natively, and emit a binary for the final image platform.
+FROM --platform=$BUILDPLATFORM caddy:2.11.7-builder-alpine AS caddy-builder
+ARG TARGETOS
+ARG TARGETARCH
+ENV GOOS=${TARGETOS} GOARCH=${TARGETARCH} CGO_ENABLED=0
 
 RUN XCADDY_SKIP_CLEANUP=1 xcaddy build \
     --with github.com/mholt/caddy-ratelimit
