@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM node:22-alpine AS base
+FROM --platform=$BUILDPLATFORM node:22-alpine AS build-base
 
 # Setup pnpm package manager with corepack and configure global bin directory for caching
 ENV PNPM_HOME="/pnpm"
@@ -9,7 +9,7 @@ RUN corepack enable
 # *****************************************************************************
 # STAGE 1: Prune the project
 # *****************************************************************************
-FROM base AS builder
+FROM build-base AS builder
 # Check https://github.com/nodejs/docker-node/tree/b4117f9333da4138b03a546ec926ef50a31506c3#nodealpine to understand why libc6-compat might be needed.
 RUN apk update
 RUN apk add --no-cache libc6-compat
@@ -24,7 +24,7 @@ RUN turbo prune --scope=live --docker
 # STAGE 2: Install dependencies & build the project
 # *****************************************************************************
 # Add lockfile and package.json's of isolated subworkspace
-FROM base AS installer
+FROM build-base AS installer
 RUN apk update
 RUN apk add --no-cache libc6-compat
 WORKDIR /app
@@ -39,6 +39,12 @@ RUN corepack enable pnpm
 COPY --from=builder /app/out/full/ .
 COPY turbo.json turbo.json
 
+# Build natively and also install optional dependencies for the Alpine runner.
+ARG TARGETARCH
+RUN target_cpu="$TARGETARCH"; \
+    case "$TARGETARCH" in amd64) target_cpu=x64 ;; 386) target_cpu=ia32 ;; esac; \
+    printf '\nsupportedArchitectures:\n  cpu: [current, "%s"]\n  os: [linux]\n  libc: [musl]\n' "$target_cpu" >> pnpm-workspace.yaml
+
 # Fetch dependencies to cache store, then install offline with dev deps
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store pnpm fetch --store-dir=/pnpm/store
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store CI=true pnpm install --offline --frozen-lockfile --store-dir=/pnpm/store
@@ -51,7 +57,7 @@ RUN pnpm turbo run build --filter=live
 # STAGE 3: Run the project
 # *****************************************************************************
 
-FROM base AS runner
+FROM node:22-alpine AS runner
 WORKDIR /app
 
 # OS security updates. --available forces reinstall from the current repos;
