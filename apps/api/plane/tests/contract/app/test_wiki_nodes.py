@@ -435,6 +435,17 @@ class TestWikiDocument:
         )
         assert saved.status_code == status.HTTP_200_OK
         assert "Hello" in saved.data["description_html"]
+        node_url = f"/api/workspaces/{workspace.slug}/wiki/nodes/{node_id}/"
+        duplicate = session_client.patch(
+            node_url + "description/",
+            {"description_html": saved.data["description_html"], "description_json": saved.data["description_json"]},
+            format="json",
+        )
+        assert duplicate.status_code == 200
+        assert duplicate.data["base_version"] == saved.data["base_version"]
+        assert len(session_client.get(node_url + "versions/").data) == 1
+        events = session_client.get(f"/api/workspaces/{workspace.slug}/wiki/audit/?node_id={node_id}").data["results"]
+        assert [event["action"] for event in events].count("publish") == 1
         first = _age_latest_version(node_id)
 
         session_client.patch(

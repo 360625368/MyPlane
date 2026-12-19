@@ -91,7 +91,11 @@ export const useEditor = (props: TEditorHookProps) => {
       onUpdate: ({ editor: updatedEditor, transaction }) => {
         // Check if this update is only due to migration update
         const isMigrationUpdate = transaction?.getMeta("uniqueIdOnlyChange") === true;
-        onChange?.(updatedEditor.getJSON(), updatedEditor.getHTML(), { isMigrationUpdate });
+        onChange?.(updatedEditor.getJSON(), updatedEditor.getHTML(), {
+          isMigrationUpdate,
+          // Plugins can append document changes to selection-only transactions.
+          hasDocumentChange: transaction.docChanged,
+        });
       },
       onDestroy: () => handleEditorReady?.(false),
       onFocus: onEditorFocus,

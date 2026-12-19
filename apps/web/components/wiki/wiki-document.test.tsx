@@ -104,3 +104,13 @@ it("does not publish when opening adds editor classes and null defaults", async 
   unmount();
   expect(saveDescription).not.toHaveBeenCalled();
 });
+
+it("does not publish a paragraph appended to an opening selection transaction", async () => {
+  saveDescription.mockClear();
+  retrieve.mockResolvedValue({ ...file("E"), description_html: "<h2>Published</h2>" });
+  const { unmount } = render(<WikiDocument workspaceSlug="team" nodeId="E" onChanged={vi.fn(async () => {})} />);
+  await screen.findByTestId("editor");
+  act(() => editors.get("E")!.onChange({}, "<h2>Published</h2><p></p>", { hasDocumentChange: false }));
+  unmount();
+  expect(saveDescription).not.toHaveBeenCalled();
+});

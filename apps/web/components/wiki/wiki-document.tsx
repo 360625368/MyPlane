@@ -387,7 +387,13 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
                   uploadFile={async (_blockId, file) => uploadWikiImage(workspaceSlug, nodeId, file)}
                   duplicateFile={async (assetId) => assetId}
                   onChange={(description, html, options) => {
-                    if (!active.current || options?.isMigrationUpdate || ignorePublish.current) return;
+                    if (
+                      !active.current ||
+                      options?.isMigrationUpdate ||
+                      options?.hasDocumentChange === false ||
+                      ignorePublish.current
+                    )
+                      return;
                     pendingSave.current = {
                       html: html || "<p></p>",
                       json: description,
