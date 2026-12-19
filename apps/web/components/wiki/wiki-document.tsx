@@ -103,6 +103,7 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
   const pendingSave = useRef<{ html: string; json: object; base: string } | null>(null);
   const saveInFlight = useRef<Promise<void> | null>(null);
   const ignorePublish = useRef(false);
+  const editedDocument = useRef<string | null>(null);
   const refresh = useCallback(async () => {
     if (!active.current) return;
     const detail = await wikiService.retrieve(workspaceSlug, nodeId);
@@ -288,13 +289,19 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
     ? editorValue(preview.description_json, preview.description_html)
     : editorValue(node.description_json, node.description_html);
   const editable = node.can_edit_body && preview === null;
+  const editorKey = `${nodeId}-edit-${node.description_html ?? ""}`;
+  const markEditing = () => {
+    if (editable) editedDocument.current = editorKey;
+  };
   const wide = Boolean(node.view_props?.full_width);
   const toolbarEditor = editable ? publishedEditor.editor : draftEditor;
 
   return (
     <div className="relative flex size-full min-h-0 overflow-hidden">
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <WikiEditorToolbar editorRef={toolbarEditor} />
+        <div onClickCapture={markEditing} onChangeCapture={markEditing}>
+          <WikiEditorToolbar editorRef={toolbarEditor} />
+        </div>
         {preview && (
           <div className="flex min-h-14 items-center justify-between gap-2 border-b border-subtle px-5 py-3">
             <div className="flex items-center gap-4">
@@ -370,12 +377,37 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
                 </h1>
               )}
             </div>
-            <div className="min-h-64" style={{ color: node.color || undefined }}>
+            <div
+              className="min-h-64"
+              style={{ color: node.color || undefined }}
+              onBeforeInputCapture={markEditing}
+              onCompositionStartCapture={markEditing}
+              onPasteCapture={markEditing}
+              onCutCapture={markEditing}
+              onDropCapture={markEditing}
+              onChangeCapture={markEditing}
+              onKeyDownCapture={(event) => {
+                if (event.key.length === 1 || ["Enter", "Backspace", "Delete", "Tab"].includes(event.key)) {
+                  markEditing();
+                }
+              }}
+              onClickCapture={(event) => {
+                if (
+                  event.target instanceof Element &&
+                  event.target.closest("button, input, select, [role=button], [role=menuitem], [role=checkbox]")
+                ) {
+                  markEditing();
+                }
+              }}
+            >
               {editable ? (
                 <DocumentEditor
-                  key={`${nodeId}-edit-${node.description_html ?? ""}`}
+                  key={editorKey}
                   ref={publishedEditor.ref}
-                  handleEditorReady={publishedEditor.handleEditorReady}
+                  handleEditorReady={(ready) => {
+                    if (!ready) editedDocument.current = null;
+                    publishedEditor.handleEditorReady?.(ready);
+                  }}
                   editable
                   id={nodeId}
                   value={value}
@@ -389,6 +421,7 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
                   onChange={(description, html, options) => {
                     if (
                       !active.current ||
+                      editedDocument.current !== editorKey ||
                       options?.isMigrationUpdate ||
                       options?.hasDocumentChange === false ||
                       ignorePublish.current

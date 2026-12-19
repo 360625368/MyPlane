@@ -1,5 +1,5 @@
 import React from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { WikiDocument } from "./wiki-document";
 
@@ -65,7 +65,8 @@ it("isolates pending edits, late loads and stale editor callbacks when switching
   const { rerender } = render(<WikiDocument workspaceSlug="team" nodeId="A" onChanged={onChanged} />);
   await screen.findByTestId("editor");
   const stale = editors.get("A")!;
-  act(() => stale.onChange({}, "Edited A", {}));
+  fireEvent.keyDown(screen.getByTestId("editor"), { key: "e" });
+  act(() => stale.onChange({}, "Edited A", { hasDocumentChange: true }));
   rerender(<WikiDocument workspaceSlug="team" nodeId="B" onChanged={onChanged} />);
   expect(screen.queryByTestId("editor")).toBeNull();
   await waitFor(() =>
@@ -111,6 +112,16 @@ it("does not publish a paragraph appended to an opening selection transaction", 
   const { unmount } = render(<WikiDocument workspaceSlug="team" nodeId="E" onChanged={vi.fn(async () => {})} />);
   await screen.findByTestId("editor");
   act(() => editors.get("E")!.onChange({}, "<h2>Published</h2><p></p>", { hasDocumentChange: false }));
+  unmount();
+  expect(saveDescription).not.toHaveBeenCalled();
+});
+
+it("does not publish a document-changing plugin update before an editing interaction", async () => {
+  saveDescription.mockClear();
+  retrieve.mockResolvedValue({ ...file("F"), description_html: "<h2>Published</h2>" });
+  const { unmount } = render(<WikiDocument workspaceSlug="team" nodeId="F" onChanged={vi.fn(async () => {})} />);
+  await screen.findByTestId("editor");
+  act(() => editors.get("F")!.onChange({}, "<h2>Published</h2><p></p>", { hasDocumentChange: true }));
   unmount();
   expect(saveDescription).not.toHaveBeenCalled();
 });

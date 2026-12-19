@@ -11,6 +11,7 @@ from plane.db.models import UserRecentVisit, WikiNode, WikiNodeVersion, Workspac
 from plane.utils.wiki_audit import record_wiki_audit
 from plane.utils.content_validator import validate_html_content
 from plane.utils.wiki_access import can_create_child, can_view
+from plane.utils.wiki_merge import same_wiki_html
 from plane.utils.wiki_patch import WikiPatchError, patch_wiki_blocks
 from plane.utils.wiki_version import mark_conflicting_change_requests, record_wiki_version
 
@@ -65,6 +66,7 @@ class WikiNodeDescriptionEndpoint(BaseAPIView):
             return blocked
 
         patch_blocks = "edits" in request.data
+        base_html = request.data.get("base_html")
         if patch_blocks:
             if not _is_creator(node, request.user):
                 return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
@@ -89,13 +91,15 @@ class WikiNodeDescriptionEndpoint(BaseAPIView):
                 description_json = {}
             if not isinstance(description_json, (dict, list)):
                 return Response({"error": "invalid"}, status=status.HTTP_400_BAD_REQUEST)
-            base_html = request.data.get("base_html")
             if isinstance(base_html, str) and base_html != (node.description_html or ""):
                 return Response({"error": "conflict"}, status=status.HTTP_409_CONFLICT)
 
         previous_html = node.description_html
         next_html = clean_html or "<p></p>"
-        if previous_html != next_html or node.description_json != description_json:
+        equivalent_editor_html = (
+            not patch_blocks and isinstance(base_html, str) and same_wiki_html(previous_html, next_html)
+        )
+        if not equivalent_editor_html and (previous_html != next_html or node.description_json != description_json):
             node.description_html = next_html
             node.description_json = description_json
             node.save()

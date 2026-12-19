@@ -443,6 +443,18 @@ class TestWikiDocument:
         )
         assert duplicate.status_code == 200
         assert duplicate.data["base_version"] == saved.data["base_version"]
+        normalized = session_client.patch(
+            node_url + "description/",
+            {
+                "base_html": saved.data["description_html"],
+                "description_html": '<p class="editor" data-id="generated">Hello</p>',
+                "description_json": {"type": "doc", "content": [{"type": "paragraph", "attrs": {"textAlign": None}}]},
+            },
+            format="json",
+        )
+        assert normalized.status_code == 200
+        assert normalized.data["base_version"] == saved.data["base_version"]
+        assert normalized.data["description_html"] == saved.data["description_html"]
         assert len(session_client.get(node_url + "versions/").data) == 1
         events = session_client.get(f"/api/workspaces/{workspace.slug}/wiki/audit/?node_id={node_id}").data["results"]
         assert [event["action"] for event in events].count("publish") == 1
