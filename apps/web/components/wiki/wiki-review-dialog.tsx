@@ -27,7 +27,7 @@ import { renderFormattedDate, renderFormattedTime } from "@plane/utils";
 import { uploadWikiImage } from "@/components/wiki/wiki-assets";
 import { DocumentEditor } from "@/components/editor/document/editor";
 import { blocksHtml, plainText, RichBlocks } from "@/components/wiki/wiki-merge-rich";
-import type { TWikiChange, TWikiMergeBlock, TWikiMergeChange } from "@/services/wiki.service";
+import type { TWikiChange, TWikiChangeSummary, TWikiMergeBlock, TWikiMergeChange } from "@/services/wiki.service";
 import { WorkspaceService } from "@/services/workspace.service";
 
 const PAGE_SIZE = 8;
@@ -61,7 +61,10 @@ type Workspace = {
 
 type Props = Workspace & {
   open: boolean;
-  changes: TWikiChange[];
+  changes: TWikiChangeSummary[];
+  loading: boolean;
+  loadError: boolean;
+  onOpenChange: (id: string) => Promise<TWikiChange>;
   onClose: () => void;
   onApply: (changeId: string, payload: ApplyPayload) => Promise<void>;
 };
@@ -606,9 +609,21 @@ function WikiApprovalDialog({
   );
 }
 
-export function WikiReviewDialog({ open, changes, workspaceSlug, workspaceId, onClose, onApply }: Props) {
+export function WikiReviewDialog({
+  open,
+  changes,
+  loading,
+  loadError,
+  onOpenChange,
+  workspaceSlug,
+  workspaceId,
+  onClose,
+  onApply,
+}: Props) {
   const { t } = useTranslation();
   const [merging, setMerging] = useState<TWikiChange | null>(null);
+  const [opening, setOpening] = useState(false);
+  const [detailError, setDetailError] = useState(false);
   const [detail, setDetail] = useState<TWikiChange | null>(null);
   const [page, setPage] = useState(1);
   const [jumpValue, setJumpValue] = useState("1");
@@ -643,14 +658,25 @@ export function WikiReviewDialog({ open, changes, workspaceSlug, workspaceId, on
     else setJumping(false);
   };
 
-  const submittedLabel = (change: TWikiChange) => {
+  const submittedLabel = (change: TWikiChangeSummary) => {
     const value = change.submitted_at || change.updated_at;
     if (!value) return "—";
     return [renderFormattedDate(value), renderFormattedTime(value)].filter(Boolean).join(" ");
   };
 
-  const openMerge = (change: TWikiChange) => {
-    if (change.can_merge) setMerging(change);
+  const openMerge = async (change: TWikiChangeSummary) => {
+    if (opening || (!change.can_merge && change.status !== "merged")) return;
+    setOpening(true);
+    setDetailError(false);
+    try {
+      const full = await onOpenChange(change.id);
+      if (full.status === "merged") setDetail(full);
+      else if (full.can_merge) setMerging(full);
+    } catch {
+      setDetailError(true);
+    } finally {
+      setOpening(false);
+    }
   };
 
   return (
@@ -678,7 +704,9 @@ export function WikiReviewDialog({ open, changes, workspaceSlug, workspaceId, on
               </DialogHeading>
             </DialogHeader>
             <DialogBody tabIndex={0}>
-              {listed.length === 0 ? (
+              {(opening || loading) && <p role="status">{t("workspace_wiki.loading")}</p>}
+              {(loadError || detailError) && <p role="alert">{t("workspace_wiki.forbidden")}</p>}
+              {loading || loadError ? null : listed.length === 0 ? (
                 <p className="text-body-sm-regular text-tertiary">{t("workspace_wiki.no_results")}</p>
               ) : (
                 <div className="flex flex-col">
@@ -699,7 +727,7 @@ export function WikiReviewDialog({ open, changes, workspaceSlug, workspaceId, on
                             type="button"
                             className="contents text-left"
                             onClick={() => {
-                              if (change.status === "merged") setDetail(change);
+                              if (change.status === "merged") void openMerge(change);
                             }}
                           >
                             <span className="min-w-0 truncate text-body-sm-regular">
@@ -725,7 +753,7 @@ export function WikiReviewDialog({ open, changes, workspaceSlug, workspaceId, on
                               variant={change.can_merge ? "primary" : "secondary"}
                               size="sm"
                               stretch="auto"
-                              disabled={!change.can_merge}
+                              disabled={opening || !change.can_merge}
                               label={t(
                                 change.is_critical ? "workspace_wiki.approve_change" : "workspace_wiki.merge_change"
                               )}
@@ -794,7 +822,8 @@ export function WikiReviewDialog({ open, changes, workspaceSlug, workspaceId, on
           </DialogMain>
         </DialogContent>
       </Dialog>
-      {merging &&
+      {open &&
+        merging &&
         (merging.is_deletion || merging.approval_basis ? (
           <WikiApprovalDialog
             change={merging}
@@ -812,7 +841,7 @@ export function WikiReviewDialog({ open, changes, workspaceSlug, workspaceId, on
             onApply={onApply}
           />
         ))}
-      {detail && <MergeDetail change={detail} onClose={() => setDetail(null)} />}
+      {open && detail && <MergeDetail change={detail} onClose={() => setDetail(null)} />}
     </>
   );
 }

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # See the LICENSE file for details.
 
+import re
 from collections import defaultdict, deque
 from html import escape
 from html.parser import HTMLParser
@@ -100,7 +101,7 @@ def _inline(node, marks=()):
 def _editor_block(tag, *, block_id=None, top_level=True):
     block_id = block_id or tag.get("data-id")
     attrs = {"id": block_id} if block_id else {}
-    allowed = {"data-id"}
+    allowed = {"data-id", "class"}
     if tag.name in HEADINGS:
         kind = "heading"
         attrs["level"] = HEADINGS[tag.name]
@@ -186,6 +187,35 @@ def wiki_html_blocks(html):
     return [html[start:end] for start, end in _BlockSpans(html).spans]
 
 
+def ensure_wiki_block_ids(html, document):
+    """Add editor block identifiers without reserializing the saved HTML."""
+    try:
+        spans = _BlockSpans(html).spans
+    except WikiPatchError:
+        return html, document
+    content = document.get("content") if isinstance(document, dict) else document
+    aligned = isinstance(content, list) and len(content) == len(spans) and all(isinstance(b, dict) for b in content)
+    fragments = []
+    normalized = []
+    cursor = 0
+    for index, (start, end) in enumerate(spans):
+        fragment = html[start:end]
+        tag = _tag(fragment)
+        block = content[index] if aligned else {}
+        attrs = block.get("attrs")
+        attrs = attrs if isinstance(attrs, dict) else {}
+        block_id = tag.get("data-id") or attrs.get("id") or str(uuid4())
+        if not tag.has_attr("data-id"):
+            opening = re.match(r"<[^\s/>]+", fragment).end()
+            fragment = fragment[:opening] + f' data-id="{escape(str(block_id))}"' + fragment[opening:]
+        fragments.extend((html[cursor:start], fragment))
+        normalized.append({**block, "attrs": {**attrs, "id": str(block_id)}})
+        cursor = end
+    if aligned:
+        document = {**document, "content": normalized} if isinstance(document, dict) else normalized
+    return "".join(fragments) + html[cursor:], document
+
+
 def legacy_wiki_blocks(fragments):
     blocks = []
     for fragment in fragments:
@@ -262,23 +292,32 @@ def patch_wiki_blocks(html, document, edits):
                 raise WikiPatchError("original must match exactly one table row", index=index, reason=reason)
             first, row_index, start, end = matches[0]
             try:
-                row_spans = _BlockSpans(replacement).spans
-                tag = _tag(replacement)
-                if (
-                    len(row_spans) != 1
-                    or tag.name != "tr"
-                    or tag.has_attr("data-id")
-                    or tag.find(attrs={"data-id": True})
-                ):
-                    raise WikiPatchError("Supply one table row without data-id")
-                row = _editor_block(tag, top_level=False)
                 table = blocks[first]
                 rows = table.get("content", [])
                 if len(rows) != len(table_rows[first]):
                     raise WikiPatchError("HTML and editor table structure differ")
                 previous = rows[row_index]
+                fragments = [replacement[a:b] for a, b in _BlockSpans(replacement).spans]
+                if not fragments:
+                    raise WikiPatchError("Supply one or more table rows")
+                parsed_rows = []
+                for offset, fragment in enumerate(fragments):
+                    if offset == 0 and fragment == html[start:end]:
+                        parsed_rows.append(previous)
+                        continue
+                    tag = _tag(fragment)
+                    if tag.name != "tr" or tag.has_attr("data-id") or tag.find(attrs={"data-id": True}):
+                        raise WikiPatchError("Supply table rows without data-id on new or edited cells")
+                    parsed_rows.append(_editor_block(tag, top_level=False))
+                row, *inserted = parsed_rows
                 if _row_structure(previous) != _row_structure(row):
                     raise WikiPatchError("Replacement must preserve cell types and spans")
+                if any(
+                    sum(span[1] for span in _row_structure(item)) != sum(span[1] for span in _row_structure(previous))
+                    or any(span[2] != 1 for span in _row_structure(item))
+                    for item in inserted
+                ):
+                    raise WikiPatchError("Inserted rows must match the column width and cannot span other rows")
                 row = {
                     **previous,
                     "content": [
@@ -287,7 +326,7 @@ def patch_wiki_blocks(html, document, edits):
                 }
             except WikiPatchError as exc:
                 raise WikiPatchError(str(exc), index=index, reason="replacement_html") from exc
-            replacements.append((first, first + 1, index, replacement, (row_index, start, end, row)))
+            replacements.append((first, first + 1, index, replacement, (row_index, start, end, [row, *inserted])))
             continue
         if original.lstrip().startswith("<"):
             offset = _single_match(html, original, index)
@@ -323,11 +362,11 @@ def patch_wiki_blocks(html, document, edits):
 
     for first, last, index, replacement, row_edit in reversed(replacements):
         if row_edit is not None:
-            row_index, start, end, row = row_edit
+            row_index, start, end, replacement_rows = row_edit
             html = html[:start] + replacement + html[end:]
             table = blocks[first]
             rows = list(table["content"])
-            rows[row_index] = row
+            rows[row_index : row_index + 1] = replacement_rows
             blocks = [*blocks[:first], {**table, "content": rows}, *blocks[last:]]
             continue
         new_html = []

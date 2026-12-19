@@ -19,7 +19,7 @@ from plane.utils.content_validator import validate_html_content
 from plane.utils.wiki_access import EDITABLE, can_view
 from plane.utils.wiki_merge import apply_resolutions, plan_merge, same_wiki_html
 from plane.utils.wiki_notify import notify_wiki
-from plane.utils.wiki_patch import WikiPatchError, patch_wiki_blocks
+from plane.utils.wiki_patch import WikiPatchError, ensure_wiki_block_ids, patch_wiki_blocks
 from plane.utils.wiki_version import mark_conflicting_change_requests, record_wiki_version
 
 from .base import (
@@ -63,8 +63,16 @@ def _clean_description(data):
     return clean_html or "<p></p>", description_json, None
 
 
-def _file_for_changes(workspace, user, node_id):
-    nodes = _load_nodes(workspace)
+def _file_for_changes(workspace, user, node_id, *, metadata_only=False):
+    if metadata_only:
+        nodes = {
+            item.id: item
+            for item in WikiNode.objects.filter(workspace=workspace)
+            .select_related("workspace")
+            .defer("description_html", "description_json", "description_stripped")
+        }
+    else:
+        nodes = _load_nodes(workspace)
     node = nodes.get(node_id)
     if node is None or node.node_type != WikiNode.FILE:
         return None, None, None
@@ -187,7 +195,7 @@ def _serialize_change(
     editable_author = author and active and not change.is_deletion
     editable_statuses = (WikiChangeRequest.DRAFT, WikiChangeRequest.CHANGES_REQUESTED)
     open_status = change_status in WikiChangeRequest.OPEN_STATUSES
-    proposal = _proposal(change, node)
+    proposal = _proposal(change, node) if open_status or include_content else {}
     votes = (change.approvals if change_status == WikiChangeRequest.MERGED else proposal).get("users", [])
     can_merge = str(user.id) in required and str(user.id) not in votes if required else publisher
     summary = {
@@ -214,7 +222,8 @@ def _serialize_change(
         and change_status != WikiChangeRequest.MERGED
     ):
         merge_plan = _merge_plan(change, node, proposal)
-    summary["conflict_count"] = len(merge_plan["conflicts"]) if merge_plan else 0
+    if include_content or count_conflicts:
+        summary["conflict_count"] = len(merge_plan["conflicts"]) if merge_plan else 0
     if not include_content:
         return summary
     return {
@@ -250,7 +259,8 @@ class WikiChangeRequestEndpoint(BaseAPIView):
         workspace, error = _workspace_or_404(slug)
         if error:
             return error
-        node, access, nodes_by_id = _file_for_changes(workspace, request.user, node_id)
+        summary_only = request.query_params.get("view") == "summary"
+        node, access, nodes_by_id = _file_for_changes(workspace, request.user, node_id, metadata_only=summary_only)
         if node is None:
             return _not_found()
         changes = WikiChangeRequest.objects.filter(node=node).select_related("owned_by")
@@ -259,9 +269,31 @@ class WikiChangeRequestEndpoint(BaseAPIView):
             if str(request.user.id) in node.critical_signers:
                 allowed |= Q(status__in=REVIEW_STATUSES)
             changes = changes.filter(allowed)
+        if summary_only:
+            changes = changes.defer("baseline_html", "baseline_json", "description_html", "description_json")
         open_changes = changes.filter(status__in=WikiChangeRequest.OPEN_STATUSES)
         history = changes.exclude(status__in=WikiChangeRequest.OPEN_STATUSES)[:50]
         changes = sorted([*open_changes, *history], key=lambda change: change.updated_at, reverse=True)
+        if summary_only:
+            return Response(
+                [
+                    {
+                        **_serialize_change(
+                            change,
+                            node,
+                            request.user,
+                            access,
+                            nodes_by_id=nodes_by_id,
+                            include_content=False,
+                            count_conflicts=False,
+                        ),
+                        "author_name": change.owned_by.display_name or change.owned_by.email,
+                        "submitted_at": change.submitted_at,
+                        "updated_at": change.updated_at,
+                    }
+                    for change in changes
+                ]
+            )
         if request.query_params.get("include_content") == "false":
             try:
                 page = int(request.query_params.get("page", "1"))
@@ -343,6 +375,17 @@ class WikiChangeRequestEndpoint(BaseAPIView):
 
 class WikiChangeRequestDetailEndpoint(BaseAPIView):
     permission_classes = [WikiMemberPermission]
+
+    def get(self, request, slug, node_id, change_id):
+        workspace, error = _workspace_or_404(slug)
+        if error:
+            return error
+        node, access, nodes_by_id = _file_for_changes(workspace, request.user, node_id)
+        change = _load_request(node, request.user, change_id) if node else None
+        if change is None:
+            return _not_found()
+        detail = _merged_details([change]).get(change.id) if can_view(access) else None
+        return Response(_serialize_change(change, node, request.user, access, detail, nodes_by_id=nodes_by_id))
 
     @transaction.atomic
     def patch(self, request, slug, node_id, change_id):
@@ -488,8 +531,7 @@ class WikiChangeRequestDetailEndpoint(BaseAPIView):
             _trash_nodes([node], change.owned_by_id, actor_id=request.user.id)
         else:
             previous_html = node.description_html
-            node.description_html = merged_html
-            node.description_json = merged_json
+            node.description_html, node.description_json = ensure_wiki_block_ids(merged_html, merged_json)
             node.save()
             record_wiki_version(node, previous_html, request.user.id, change_request=change)
 

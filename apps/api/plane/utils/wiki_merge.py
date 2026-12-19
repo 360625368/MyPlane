@@ -78,19 +78,51 @@ def _content_value(value):
     return {key: _content_value(item) for key, item in normalized.items()}
 
 
-def same_wiki_html(left, right):
-    def normalize(html):
-        document = BeautifulSoup(html or "", "html.parser")
-        for tag in document.find_all(True):
-            tag.attrs.pop("class", None)
-            tag.attrs.pop("data-id", None)
-        return str(document)
+def _normalized_html(html):
+    document = BeautifulSoup(html or "", "html.parser")
+    for tag in document.find_all(True):
+        tag.attrs.pop("class", None)
+        tag.attrs.pop("data-id", None)
+    return str(document)
 
-    return left == right or normalize(left) == normalize(right)
+
+def same_wiki_html(left, right):
+    return left == right or _normalized_html(left) == _normalized_html(right)
 
 
 def _canonical(block):
-    return json.dumps(_content_value(block), sort_keys=True, default=str)
+    value = _content_value(block)
+    if value:
+        if value.get("type") == "html":
+            value["html"] = _normalized_html(value.get("html"))
+        if attrs := value.get("attrs"):
+            attrs.pop("id", None)
+            if not attrs:
+                value.pop("attrs")
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def _align_keys(reference, side):
+    """Match legacy blocks that acquired new editor IDs by their unchanged content."""
+    occupied = set(reference) & set(side)
+    by_content = {}
+    for key, block in reference.items():
+        if key not in occupied:
+            by_content.setdefault(_canonical(block), []).append(key)
+    mapping = {key: key for key in occupied}
+    for key, block in side.items():
+        if key not in mapping:
+            matches = by_content.get(_canonical(block), [])
+            if len(matches) == 1 and matches[0] not in occupied:
+                mapping[key] = matches[0]
+                occupied.add(matches[0])
+    if len(reference) == len(side):
+        for base_key, side_key in zip(reference, side):
+            if base_key not in occupied and side_key not in mapping:
+                mapping[side_key] = base_key
+                occupied.add(base_key)
+    aligned = {mapping.get(key, key): block for key, block in side.items()}
+    return aligned
 
 
 def _plain_text(node):
@@ -144,6 +176,8 @@ def plan_merge(baseline_json, baseline_html, current_json, current_html, draft_j
     base, _ = _with_html(baseline_json, baseline_html)
     current, current_source = _with_html(current_json, current_html)
     draft, draft_source = _with_html(draft_json, draft_html)
+    current = _align_keys(base, current)
+    draft = _align_keys(base | current, draft)
     source_html = current_source | draft_source
     order = _insert(list(base), list(current))
     order = _insert(order, list(draft))

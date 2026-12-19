@@ -12,7 +12,7 @@ from plane.utils.wiki_audit import record_wiki_audit
 from plane.utils.content_validator import validate_html_content
 from plane.utils.wiki_access import can_create_child, can_view
 from plane.utils.wiki_merge import same_wiki_html
-from plane.utils.wiki_patch import WikiPatchError, patch_wiki_blocks
+from plane.utils.wiki_patch import WikiPatchError, ensure_wiki_block_ids, patch_wiki_blocks
 from plane.utils.wiki_version import mark_conflicting_change_requests, record_wiki_version
 
 from .base import (
@@ -100,12 +100,11 @@ class WikiNodeDescriptionEndpoint(BaseAPIView):
             not patch_blocks and isinstance(base_html, str) and same_wiki_html(previous_html, next_html)
         )
         if not equivalent_editor_html and (previous_html != next_html or node.description_json != description_json):
-            node.description_html = next_html
-            node.description_json = description_json
+            node.description_html, node.description_json = ensure_wiki_block_ids(next_html, description_json)
             node.save()
             record_wiki_audit(node, request.user.id, "publish")
             _remember_visit(workspace, request.user, node, entity_name="wiki_edit")
-            if previous_html != next_html:
+            if not same_wiki_html(previous_html, node.description_html):
                 record_wiki_version(node, previous_html, request.user.id)
                 mark_conflicting_change_requests(node)
         payload = _serialize_node(node, request.user, access)

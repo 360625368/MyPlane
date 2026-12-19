@@ -309,12 +309,18 @@ export class WikiService extends APIService {
     await this.delete(`/api/workspaces/${workspaceSlug}/wiki/nodes/${nodeId}/comments/${commentId}/`);
   }
 
-  async listChanges(workspaceSlug: string, nodeId: string): Promise<TWikiChange[]> {
-    return this.get(`/api/workspaces/${workspaceSlug}/wiki/nodes/${nodeId}/changes/`)
+  async listChanges(workspaceSlug: string, nodeId: string): Promise<TWikiChangeSummary[]> {
+    return this.get(`/api/workspaces/${workspaceSlug}/wiki/nodes/${nodeId}/changes/?view=summary`)
       .then((response) => response?.data)
       .catch((error) => {
         throw error?.response?.data;
       });
+  }
+
+  async getChange(workspaceSlug: string, nodeId: string, changeId: string): Promise<TWikiChange> {
+    return this.get(`/api/workspaces/${workspaceSlug}/wiki/nodes/${nodeId}/changes/${changeId}/`).then(
+      (response) => response.data
+    );
   }
 
   async openChange(workspaceSlug: string, nodeId: string): Promise<TWikiChange> {
@@ -423,3 +429,8 @@ export type TWikiChange = {
   merge_plan: TWikiMergePlan | null;
   merge_detail?: TWikiMergePlan | null;
 };
+
+export type TWikiChangeSummary = Omit<
+  TWikiChange,
+  "node_id" | "owned_by" | "review_comment" | "description_html" | "description_json" | "merge_plan" | "merge_detail"
+>;

@@ -81,3 +81,22 @@ def test_merge_ignores_editor_class_and_null_defaults_but_keeps_text_alignment()
         [base], "<p>Before</p>", [current], '<p style="text-align:right">Before</p>', [draft], "<p>After</p>"
     )
     assert len(plan["conflicts"]) == 1
+
+
+def test_patch_inserts_table_rows_in_order():
+    original = "<tr><td><p>Gold</p></td></tr>"
+    extra = "<tr><td><p>Silver</p></td></tr><tr><td><p>Copper</p></td></tr>"
+    untouched = "<tr><td><p>Platinum</p></td></tr>"
+    html = f"<table><tbody>{original}{untouched}</tbody></table>"
+    updated, doc = patch_wiki_blocks(html, {}, [{"original": "Gold", "replacement": original + extra}])
+    assert updated == html.replace(original, original + extra)
+    assert len(doc["content"][0]["content"]) == 4
+
+
+def test_merge_aligns_legacy_blocks_that_acquire_editor_ids():
+    baseline = "<p>Alpha</p><p>Beta</p>"
+    published = '<p data-id="generated" class="editor">Alpha</p><p data-id="b">Beta published</p>'
+    plan = plan_merge({}, baseline, {}, published, {}, "<p>Alpha draft</p><p>Beta</p>")
+    assert not plan["conflicts"]
+    assert "Alpha draft" in plan["html"]
+    assert "Beta published" in plan["html"]

@@ -16,6 +16,7 @@ from rest_framework.test import APIClient
 from plane.app.views.wiki.base import ensure_wiki_root
 from plane.db.models import APIToken, Notification, User, WikiNode, WikiNodePermission, WikiNodeVersion, WorkspaceMember
 from plane.utils.wiki_access import EDITABLE, INVISIBLE, VISIBLE, resolve_access
+from plane.utils.wiki_merge import same_wiki_html
 
 
 def _node(is_root=False, owned_by_id=None, user_id="member", explicit=None):
@@ -934,7 +935,7 @@ class TestWikiConflict:
             )
             assert merged.status_code == 200
             assert merged.data["conflict_count"] == 0
-            assert session_client.get(node_url).data["description_html"] == f"<p>{published}</p>"
+            assert session_client.get(node_url).data["description_html"] == f'<p data-id="v">{published}</p>'
 
     def test_overlapping_block_stays_blocked_until_the_creator_chooses(self, session_client, workspace, create_user):
         other = _member(workspace, 15)
@@ -1384,7 +1385,7 @@ def test_wiki_critical_approval_and_trash(workspace, wiki_permission_client):
     approve = {"action": "merge", "approval_basis": first["approval_basis"]}
     assert signer_client.post(change_url, approve, format="json").data["approval_count"] == 2
     assert second_signer.post(change_url, approve, format="json").data["status"] == "merged"
-    assert owner_client.get(url).data["description_html"] == body["description_html"]
+    assert same_wiki_html(owner_client.get(url).data["description_html"], body["description_html"])
 
     normal_url = base + f"nodes/{normal.id}/"
     assert creator_client.patch(normal_url + "description/", body, format="json").status_code == 200
@@ -1392,7 +1393,7 @@ def test_wiki_critical_approval_and_trash(workspace, wiki_permission_client):
     assert admin_client.get(trash_url).data == []
     normal_preview = trash_url + f"{normal.id}/"
     assert admin_client.get(normal_preview).status_code == 404
-    assert owner_client.get(normal_preview).data["description_html"] == body["description_html"]
+    assert same_wiki_html(owner_client.get(normal_preview).data["description_html"], body["description_html"])
     assert owner_client.post(normal_url + "restore/").status_code == 200
 
     assert creator_client.delete(base + f"nodes/{folder.id}/").data["error"] == "folder_has_critical_files"
@@ -1446,7 +1447,12 @@ def test_wiki_block_patch_through_token_api(session_client, workspace, create_us
     ]
     body = {"description_html": html, "description_json": {"type": "doc", "content": content}}
     assert creator_client.patch(node_url + "description/", body, format="json").status_code == 200
-    version = creator_client.get(node_url).data["base_version"]
+    normalized = creator_client.get(node_url).data
+    version = normalized["base_version"]
+    assert normalized["description_html"].count("data-id=") == len(content)
+    html = normalized["description_html"]
+    body["description_json"] = normalized["description_json"]
+    content = body["description_json"]["content"]
     addition = "<h3>新章节</h3><ol>" + "".join(f"<li>事项 {i}</li>" for i in range(1, 6)) + "</ol>"
     edits = [{"original": anchor, "replacement": anchor + addition}]
     patch = {"base_version": version, "edits": edits}
@@ -1458,6 +1464,14 @@ def test_wiki_block_patch_through_token_api(session_client, workspace, create_us
     assert opened.data["can_edit"] is True
     assert opened.data["conflict_count"] == 0
     change_url = node_url + f"changes/{opened.data['id']}/"
+    web_summaries = session_client.get(f"/api/workspaces/{workspace.slug}/wiki/nodes/{node_id}/changes/?view=summary")
+    assert len(web_summaries.content) < 2000
+    assert web_summaries.data[0]["id"] == opened.data["id"]
+    assert "description_html" not in web_summaries.data[0]
+    assert "merge_plan" not in web_summaries.data[0]
+    detail = session_client.get(f"/api/workspaces/{workspace.slug}/wiki/nodes/{node_id}/changes/{opened.data['id']}/")
+    assert detail.data["description_html"] == html
+    assert detail.data["merge_plan"]["conflicts"] == []
     expanded = editor_client.post(node_url + "changes/", {"include_content": True}, format="json")
     assert expanded.data["id"] == opened.data["id"]
     assert expanded.data["description_html"] == html
@@ -1467,6 +1481,8 @@ def test_wiki_block_patch_through_token_api(session_client, workspace, create_us
     _grant(session_client, workspace, node_id, second_editor, "editable")
     second = token_client(second_editor).post(node_url + "changes/", {"include_content": False}, format="json")
     assert second.status_code == 201
+    second_url = node_url + f"changes/{second.data['id']}/"
+    assert token_client(second_editor).post(second_url, {"action": "submit"}, format="json").status_code == 200
     summary = creator_client.get(node_url + "changes/?include_content=false")
     assert len(summary.content) < 2000
     assert {item["id"] for item in summary.data["results"]} == {opened.data["id"], second.data["id"]}
@@ -1539,8 +1555,24 @@ def test_wiki_block_patch_through_token_api(session_client, workspace, create_us
     assert merged.data["status"] == "merged"
     assert merged.data["description_html"] == draft_html
     after_merge = creator_client.get(node_url).data
-    assert after_merge["description_html"] == draft_html.replace("<p>开头</p>", "<p>新开头</p>")
+    assert after_merge["description_html"] == draft_html.replace(">开头</p>", ">新开头</p>", 1)
     assert after_merge["description_json"]["content"][1:] == draft_blocks[1:]
+    versions = creator_client.get(node_url + "versions/").data
+    normalized_on_open = creator_client.patch(
+        node_url + "description/",
+        {
+            "base_html": after_merge["description_html"],
+            "description_html": after_merge["description_html"].replace("<p ", '<p class="editor" ', 1),
+            "description_json": after_merge["description_json"],
+        },
+        format="json",
+    )
+    assert normalized_on_open.status_code == 200
+    assert normalized_on_open.data["base_version"] == after_merge["base_version"]
+    assert creator_client.get(node_url + "versions/").data == versions
+    remaining = next(item for item in creator_client.get(node_url + "changes/").data if item["id"] == second.data["id"])
+    assert remaining["status"] == "in_review"
+    assert remaining["conflict_count"] == 0
 
 
 @pytest.mark.contract

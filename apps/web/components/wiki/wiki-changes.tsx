@@ -29,7 +29,7 @@ import { useWikiEditorRef, WikiEditorToolbar } from "@/components/wiki/wiki-edit
 import { WikiReviewDialog } from "@/components/wiki/wiki-review-dialog";
 import { usePageFilters } from "@/hooks/use-page-filters";
 import { useWorkspace } from "@/hooks/store/use-workspace";
-import type { TWikiChange, TWikiMergePlan, TWikiNode } from "@/services/wiki.service";
+import type { TWikiChange, TWikiChangeSummary, TWikiMergePlan, TWikiNode } from "@/services/wiki.service";
 import { WikiService } from "@/services/wiki.service";
 import { WorkspaceService } from "@/services/workspace.service";
 
@@ -46,7 +46,7 @@ type Props = {
   publishedHtml: string;
   suggestOpen: boolean;
   onSuggestOpenChange: (open: boolean) => void;
-  onOwnOpenChange: (change: TWikiChange | null) => void;
+  onOwnOpenChange: (change: TWikiChangeSummary | null) => void;
   reviewOpen: boolean;
   reviewRefresh: number;
   onReviewOpenChange: (open: boolean) => void;
@@ -225,7 +225,10 @@ export function WikiChanges({
   const { fontSize, fontStyle } = usePageFilters();
   const { getWorkspaceBySlug } = useWorkspace();
   const workspaceId = getWorkspaceBySlug(workspaceSlug)?.id ?? "";
-  const [changes, setChanges] = useState<TWikiChange[]>([]);
+  const [changes, setChanges] = useState<TWikiChangeSummary[]>([]);
+  const [active, setActive] = useState<TWikiChange | null>(null);
+  const [loadedReview, setLoadedReview] = useState<number | null>(null);
+  const [listError, setListError] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [comment, setComment] = useState("");
   const [message, setMessage] = useState("");
@@ -235,6 +238,8 @@ export function WikiChanges({
   if (seenNodeId !== node.id) {
     setSeenNodeId(node.id);
     setChanges([]);
+    setActive(null);
+    setLoadedReview(null);
     setSelectedId(null);
     setComment("");
     setMessage("");
@@ -243,11 +248,14 @@ export function WikiChanges({
   const canReview = node.can_review ?? node.is_creator;
   const canStart =
     node.can_start_change ?? (node.access === "editable" && !node.is_creator && !node.is_locked && !node.archived_at);
-  const isOwn = (change: TWikiChange) => change.is_author ?? !node.is_creator;
+  const isOwn = (change: TWikiChangeSummary) => change.is_author ?? !node.is_creator;
 
   const load = async () => {
     const items = await wikiService.listChanges(workspaceSlug, node.id);
     setChanges(items);
+    if (suggestOpen && active && items.some((item) => item.id === active.id)) {
+      setActive(await wikiService.getChange(workspaceSlug, node.id, active.id));
+    }
     return items;
   };
 
@@ -265,10 +273,21 @@ export function WikiChanges({
   useEffect(() => {
     if (!reviewOpen || !canReview) return;
     let cancelled = false;
-    void wikiService.listChanges(workspaceSlug, node.id).then((items) => {
-      if (!cancelled) setChanges(items);
-      return undefined;
-    });
+    setListError(false);
+    void wikiService.listChanges(workspaceSlug, node.id).then(
+      (items) => {
+        if (!cancelled) {
+          setChanges(items);
+          setLoadedReview(reviewRefresh);
+        }
+      },
+      () => {
+        if (!cancelled) {
+          setListError(true);
+          setLoadedReview(reviewRefresh);
+        }
+      }
+    );
     return () => {
       cancelled = true;
     };
@@ -282,11 +301,30 @@ export function WikiChanges({
   );
 
   const openChanges = changes.filter((change) => isOwn(change) && OPEN_STATUSES.has(change.status));
-  const active =
+  const selected =
     openChanges.find((change) => change.id === selectedId) ??
     openChanges.find((change) => !change.is_deletion) ??
     openChanges[0];
   const ownOpen = openChanges.find((change) => !change.is_deletion) ?? openChanges[0] ?? null;
+
+  const activeId = suggestOpen ? selected?.id : undefined;
+  useEffect(() => {
+    setActive(null);
+    if (!activeId) return;
+    let cancelled = false;
+    void wikiService.getChange(workspaceSlug, node.id, activeId).then(
+      (change) => {
+        if (!cancelled) setActive(change);
+      },
+      () => {
+        if (!cancelled) setMessage(t("workspace_wiki.forbidden"));
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, node.id, workspaceSlug]);
 
   useEffect(() => {
     onActiveEditor?.(suggestOpen && active?.can_edit ? draftEditor.editor : null);
@@ -365,6 +403,9 @@ export function WikiChanges({
     <WikiReviewDialog
       open={reviewOpen}
       changes={changes}
+      loading={loadedReview !== reviewRefresh}
+      loadError={listError}
+      onOpenChange={(id) => wikiService.getChange(workspaceSlug, node.id, id)}
       workspaceSlug={workspaceSlug}
       workspaceId={workspaceId}
       onClose={() => onReviewOpenChange(false)}

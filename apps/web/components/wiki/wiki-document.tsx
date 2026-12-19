@@ -25,7 +25,7 @@ import { useSetWikiHeaderActions } from "@/components/wiki/wiki-header-actions";
 import { WikiLogoControl } from "@/components/wiki/wiki-logo";
 import { useFavorite } from "@/hooks/store/use-favorite";
 import { useWorkspace } from "@/hooks/store/use-workspace";
-import type { TWikiChange, TWikiNode, TWikiVersion } from "@/services/wiki.service";
+import type { TWikiChangeSummary, TWikiNode, TWikiVersion } from "@/services/wiki.service";
 import { WikiService } from "@/services/wiki.service";
 import { WorkspaceService } from "@/services/workspace.service";
 
@@ -83,10 +83,10 @@ const WikiDocumentSession = observer(function WikiDocumentSession({
   const [title, setTitle] = useState("");
   const [draftEditor, setDraftEditor] = useState<EditorRefApi | null>(null);
   const [suggestOpen, setSuggestOpen] = useState(false);
-  const [ownChange, setOwnChange] = useState<TWikiChange | null>(null);
+  const [ownChange, setOwnChange] = useState<TWikiChangeSummary | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewRefresh, setReviewRefresh] = useState(0);
-  const handleOwnOpenChange = useCallback((change: TWikiChange | null) => {
+  const handleOwnOpenChange = useCallback((change: TWikiChangeSummary | null) => {
     setOwnChange((current) =>
       current?.id === change?.id && current?.status === change?.status && current?.can_edit === change?.can_edit
         ? current
