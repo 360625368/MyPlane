@@ -91,7 +91,7 @@ class PlaneClient:
         if not 200 <= response.status_code < 300:
             retry = response.headers.get("retry-after")
             suffix = f"; retry after {retry}" if response.status_code == 429 and retry else ""
-            if response.status_code == 400 and method in {"POST", "PATCH", "PUT"}:
+            if response.status_code == 400 and method in {"POST", "PATCH", "PUT", "DELETE"}:
                 try:
                     payload = response.json()
                 except ValueError:
@@ -101,7 +101,15 @@ class PlaneClient:
                     messages = {
                         "one_assignee_required": "请选择且只选择 1 位负责人。",
                         "acceptance_criteria_required": "顶层工作项必须填写验收标准，请写清做到什么算完。",
+                        "delivery_label_required": "请选一个类型标签：程序、Agent、数据、运行环境、文件。不是交付物的事不建工作项。",
+                        "delivery_label_multiple": "一个工作项只装一个交付物，只能打一个类型标签。",
+                        "delivery_module_required": "请把工作项挂到所属模块（工段或产线）下。",
                     }
+                    lead = payload.get("module_lead_name")
+                    if isinstance(lead, list) and lead:
+                        lead = lead[0]
+                    if isinstance(lead, str):
+                        messages["delivery_module_lead_required"] = f"只有该模块负责人可以新建交付物，请联系 {lead}。"
                     message = "".join(messages.get(code, "") for code in codes if isinstance(code, str))
                     if message:
                         raise ValueError(message)

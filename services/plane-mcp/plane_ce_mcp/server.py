@@ -159,8 +159,8 @@ def create_server(client: PlaneClient) -> FastMCP:
             project_id: UUID | None = None,
             work_item_id: UUID | None = None,
         ) -> Any:
-            """Create a CE resource. data uses CE REST fields: project(name,identifier), work_item(name,description_html,acceptance_criteria,parent,state,priority,assignees,labels), comment(comment_html), link(url,title), cycle(name,start_date,end_date), module(name), state(name,group), label(name,color).
-            Work items require exactly one assignee. Top-level work items also require acceptance_criteria.
+            """Create a CE resource. data uses CE REST fields: project(name,identifier), work_item(name,description_html,acceptance_criteria,parent,state,priority,assignees,labels,module_ids), comment(comment_html), link(url,title), cycle(name,start_date,end_date), module(name), state(name,group), label(name,color).
+            Work items require exactly one assignee. Top-level work items also require acceptance_criteria. Supply one delivery type label and project module_ids.
             """
             if not data:
                 raise ValueError("data must not be empty")

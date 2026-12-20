@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 from rest_framework import status
 
-from plane.db.models import Issue, IssueAssignee, Project, ProjectMember, State, User
+from plane.db.models import Issue, IssueAssignee, Label, Module, Project, ProjectMember, State, User
 
 
 @pytest.fixture
@@ -89,12 +89,16 @@ class TestIssueNotificationContract:
         """Creating a work item via the external API dispatches a notifying activity."""
         url = self.get_list_url(workspace.slug, project.id)
 
+        label = Label.objects.create(project=project, workspace=workspace, name="程序")
+        module = Module.objects.create(project=project, workspace=workspace, name="Pipeline", lead=create_user)
         with patch("plane.api.views.issue.issue_activity") as mock_issue_activity:
             response = api_key_client.post(
                 url,
                 {
                     "name": "New Issue",
                     "assignees": [str(create_user.id)],
+                    "labels": [str(label.id)],
+                    "module_ids": [str(module.id)],
                     "acceptance_criteria": "新工作项可在项目中打开。",
                 },
                 format="json",

@@ -250,7 +250,7 @@ def test_mcp_work_item_requirements_are_reported_in_chinese(tool, method, code, 
 
 @pytest.mark.parametrize("child", [False, True], ids=["top-level", "child"])
 def test_mcp_forwards_valid_work_item_fields(child):
-    data = {"name": "Task", "assignees": [str(ITEM)]}
+    data = {"name": "Task", "assignees": [str(ITEM)], "labels": [str(ITEM)], "module_ids": [str(PROJECT)]}
     data.update({"parent": str(ITEM)} if child else {"acceptance_criteria": "导出文件包含全部可见行。"})
 
     def handler(request):
@@ -264,5 +264,31 @@ def test_mcp_forwards_valid_work_item_fields(child):
                 "create_resource", {"resource": "work_item", "project_id": str(PROJECT), "data": data}
             )
             assert not result.isError
+
+    asyncio.run(run())
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        ("delivery_label_required", "请选一个类型标签：程序、Agent、数据、运行环境、文件。不是交付物的事不建工作项。"),
+        ("delivery_label_multiple", "一个工作项只装一个交付物，只能打一个类型标签。"),
+        ("delivery_module_required", "请把工作项挂到所属模块（工段或产线）下。"),
+        ("delivery_module_lead_required", "只有该模块负责人可以新建交付物，请联系 王负责人。"),
+    ],
+)
+def test_mcp_delivery_creation_propagates_validation(code, expected):
+    def handler(request):
+        assert request.method == "POST"
+        assert request.url.path.endswith("/work-items/")
+        return httpx.Response(400, json={"issue_requirements": [code], "module_lead_name": ["王负责人"]})
+
+    async def run():
+        server = create_server(make_client(handler))
+        async with create_connected_server_and_client_session(server._mcp_server) as session:
+            result = await session.call_tool(
+                "create_resource", {"resource": "work_item", "project_id": str(PROJECT), "data": {"name": "Task"}}
+            )
+            assert result.isError
+            assert any(expected in block.text for block in result.content)
 
     asyncio.run(run())

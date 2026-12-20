@@ -43,7 +43,7 @@ from plane.db.models import (
     ProjectMember,
     EstimatePoint,
 )
-from plane.utils.issue_requirements import validate_issue_requirements
+from plane.utils.issue_requirements import DeliveryIssueMixin, save_delivery_modules, validate_issue_requirements
 from plane.utils.content_validator import (
     validate_html_content,
     validate_binary_data,
@@ -80,7 +80,7 @@ class IssueProjectLiteSerializer(BaseSerializer):
 
 ##TODO: Find a better way to write this serializer
 ## Find a better approach to save manytomany?
-class IssueCreateSerializer(BaseSerializer):
+class IssueCreateSerializer(DeliveryIssueMixin, BaseSerializer):
     # ids
     state_id = serializers.PrimaryKeyRelatedField(
         source="state", queryset=State.all_state_objects.all(), required=False, allow_null=True
@@ -213,9 +213,12 @@ class IssueCreateSerializer(BaseSerializer):
             raise serializers.ValidationError("Estimate point is not valid please pass a valid estimate_point_id")
 
         validate_issue_requirements(attrs, self.instance, assignee_field="assignee_ids")
+        self.validate_delivery(attrs, "label_ids")
         return attrs
 
+    @transaction.atomic
     def create(self, validated_data):
+        module_ids = validated_data.pop("module_ids", None)
         assignees = validated_data.pop("assignee_ids", None)
         labels = validated_data.pop("label_ids", None)
 
@@ -290,11 +293,13 @@ class IssueCreateSerializer(BaseSerializer):
             except IntegrityError:
                 pass
 
+        save_delivery_modules(issue, module_ids)
         return issue
 
     @transaction.atomic
     def update(self, instance, validated_data):
         instance = Issue.objects.select_for_update().get(pk=instance.pk)
+        module_ids = validated_data.pop("module_ids", None)
         validate_issue_requirements(validated_data, instance, assignee_field="assignee_ids")
         assignees = validated_data.pop("assignee_ids", None)
         labels = validated_data.pop("label_ids", None)
@@ -349,6 +354,7 @@ class IssueCreateSerializer(BaseSerializer):
 
         # Time updation occues even when other related models are updated
         instance.updated_at = timezone.now()
+        save_delivery_modules(instance, module_ids)
         return super().update(instance, validated_data)
 
 

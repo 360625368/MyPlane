@@ -25,7 +25,7 @@ from plane.app.serializers import (
     IssueStateIntakeSerializer,
 )
 from plane.db.models import IssueAssignee
-from plane.utils.issue_requirements import validate_intake_requirements
+from plane.utils.issue_requirements import prepare_intake_delivery, save_intake_delivery, validate_intake_requirements
 from plane.utils.content_validator import validate_html_content
 from plane.utils.issue_filters import issue_filters
 from plane.bgtasks.issue_activities_task import issue_activity
@@ -142,6 +142,10 @@ class IntakeIssuePublicViewSet(BaseViewSet):
             request.data.get("issue", {}), project_deploy_board.project_id
         )
 
+        label_id, module_ids = prepare_intake_delivery(
+            request.data.get("issue", {}), project_deploy_board.project_id, request.user
+        )
+
         # get the triage state
         triage_state = State.triage_objects.filter(
             project_id=project_deploy_board.project_id, workspace_id=project_deploy_board.workspace_id
@@ -176,6 +180,7 @@ class IntakeIssuePublicViewSet(BaseViewSet):
         IssueAssignee.objects.create(
             issue=issue, assignee_id=assignee_id, project_id=issue.project_id, workspace_id=issue.workspace_id
         )
+        save_intake_delivery(issue, label_id, module_ids)
 
         # Create an Issue Activity
         issue_activity.delay(

@@ -26,6 +26,8 @@ from plane.db.models import (
     DraftIssue,
     FileAsset,
     Issue,
+    Label,
+    Module,
     Project,
     ProjectMember,
     User,
@@ -122,11 +124,18 @@ class TestDraftToIssueOwnerScope:
         draft = owned_draft["draft"]
         asset = owned_draft["asset"]
 
+        label = Label.objects.create(project=draft.project, workspace=workspace, name="文件")
+        module = Module.objects.create(
+            project=draft.project, workspace=workspace, name="Pipeline", lead=draft.created_by
+        )
+
         response = session_client.post(
             draft_to_issue_url(workspace.slug, draft.id),
             {
                 "name": "Converted issue",
                 "assignee_ids": [str(draft.created_by_id)],
+                "label_ids": [str(label.id)],
+                "module_ids": [str(module.id)],
                 "acceptance_criteria": "转换后可在项目中打开工作项。",
             },
             format="json",

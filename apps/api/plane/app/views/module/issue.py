@@ -6,6 +6,7 @@
 import copy
 import json
 
+from django.db import transaction
 from django.db.models import F, Func, OuterRef, Q, Subquery
 
 # Django Imports
@@ -29,6 +30,7 @@ from plane.db.models import (
     Project,
     CycleIssue,
 )
+from plane.utils.issue_requirements import protect_delivery_module_removal
 from plane.utils.grouper import (
     issue_group_values,
     issue_on_results,
@@ -258,12 +260,13 @@ class ModuleIssueViewSet(BaseViewSet):
 
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER])
     # add multiple module inside an issue and remove multiple modules from an issue
+    @transaction.atomic
     def create_issue_modules(self, request, slug, project_id, issue_id):
         modules = request.data.get("modules", [])
         removed_modules = request.data.get("removed_modules", [])
         project = Project.objects.get(pk=project_id)
         # The URL issue must belong to the URL workspace + project (404 otherwise).
-        Issue.objects.get(pk=issue_id, project_id=project_id, workspace__slug=slug)
+        Issue.objects.select_for_update().get(pk=issue_id, project_id=project_id, workspace__slug=slug)
         # Only link body modules that belong to the URL workspace + project.
         modules = [
             str(module_id)
@@ -271,6 +274,10 @@ class ModuleIssueViewSet(BaseViewSet):
                 pk__in=modules, project_id=project_id, workspace__slug=slug
             ).values_list("id", flat=True)
         ]
+
+        if removed_modules and not set(modules).difference(map(str, removed_modules)):
+            if ModuleIssue.objects.filter(issue_id=issue_id, module_id__in=removed_modules).exists():
+                protect_delivery_module_removal(issue_id, removed_modules)
 
         if modules:
             _ = ModuleIssue.objects.bulk_create(
@@ -335,6 +342,7 @@ class ModuleIssueViewSet(BaseViewSet):
         return Response({"message": "success"}, status=status.HTTP_201_CREATED)
 
     @allow_permission([ROLE.ADMIN, ROLE.MEMBER])
+    @transaction.atomic
     def destroy(self, request, slug, project_id, module_id, issue_id):
         module_issue = ModuleIssue.objects.filter(
             workspace__slug=slug,
@@ -346,6 +354,7 @@ class ModuleIssueViewSet(BaseViewSet):
         # Already removed (e.g. a repeated delete): nothing to do
         if existing is None:
             return Response(status=status.HTTP_204_NO_CONTENT)
+        protect_delivery_module_removal(issue_id, [module_id])
         issue_activity.delay(
             type="module.activity.deleted",
             requested_data=json.dumps({"module_id": str(module_id)}),

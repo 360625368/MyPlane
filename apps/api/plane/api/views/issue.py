@@ -82,6 +82,7 @@ from plane.db.models import (
     WorkspaceMember,
 )
 from plane.settings.storage import S3Storage
+from plane.utils.issue_requirements import protect_delivery_label
 from plane.utils.path_validator import sanitize_filename
 from plane.utils.order_queryset import (
     ACTIVITY_ORDER_BY_ALLOWLIST,
@@ -545,6 +546,7 @@ class IssueListCreateAPIEndpoint(BaseAPIView):
                 "project_id": project_id,
                 "workspace_id": project.workspace_id,
                 "default_assignee_id": project.default_assignee_id,
+                "request": request,
             },
         )
 
@@ -778,6 +780,7 @@ class IssueDetailAPIEndpoint(BaseAPIView):
                         "project_id": project_id,
                         "workspace_id": project.workspace_id,
                         "default_assignee_id": project.default_assignee_id,
+                "request": request,
                     },
                 )
 
@@ -1137,6 +1140,8 @@ class LabelDetailAPIEndpoint(LabelListCreateAPIEndpoint):
         Validates external ID uniqueness if provided.
         """
         label = self.get_queryset().get(pk=pk)
+        if "name" in request.data:
+            protect_delivery_label(label, request.data["name"])
         serializer = LabelCreateUpdateSerializer(label, data=request.data, partial=True)
         if serializer.is_valid():
             if (
@@ -1182,6 +1187,7 @@ class LabelDetailAPIEndpoint(LabelListCreateAPIEndpoint):
         This action cannot be undone.
         """
         label = self.get_queryset().get(pk=pk)
+        protect_delivery_label(label)
         label.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 

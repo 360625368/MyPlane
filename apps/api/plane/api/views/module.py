@@ -7,6 +7,7 @@ import json
 
 # Django imports
 from django.core import serializers
+from django.db import transaction
 from django.db.models import Count, F, Func, OuterRef, Prefetch, Q
 from django.utils import timezone
 from django.core.serializers.json import DjangoJSONEncoder
@@ -43,6 +44,7 @@ from plane.db.models import (
 from .base import BaseAPIView
 from .issue import guest_cannot_view_issue, is_restricted_guest
 from plane.bgtasks.webhook_task import model_activity
+from plane.utils.issue_requirements import protect_delivery_module_deletion, protect_delivery_module_removal
 from plane.utils.host import base_host
 from plane.utils.order_queryset import ISSUE_ORDER_BY_ALLOWLIST, MODULE_ORDER_BY_ALLOWLIST, sanitize_order_by
 from plane.utils.openapi import (
@@ -538,6 +540,7 @@ class ModuleDetailAPIEndpoint(BaseAPIView):
             404: MODULE_NOT_FOUND_RESPONSE,
         },
     )
+    @transaction.atomic
     def delete(self, request, slug, project_id, pk):
         """Delete module
 
@@ -559,6 +562,7 @@ class ModuleDetailAPIEndpoint(BaseAPIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        protect_delivery_module_deletion(pk)
         module_issues = list(ModuleIssue.objects.filter(module_id=pk).values_list("issue", flat=True))
         issue_activity.delay(
             type="module.activity.deleted",
@@ -922,6 +926,7 @@ class ModuleIssueDetailAPIEndpoint(BaseAPIView):
             404: MODULE_ISSUE_NOT_FOUND_RESPONSE,
         },
     )
+    @transaction.atomic
     def delete(self, request, slug, project_id, module_id, issue_id):
         """Remove module work item
 
@@ -935,6 +940,7 @@ class ModuleIssueDetailAPIEndpoint(BaseAPIView):
             issue_id=issue_id,
         )
 
+        protect_delivery_module_removal(module_issue.issue_id, [module_issue.module_id])
         module_name = module_issue.module.name if module_issue.module is not None else ""
         module_issue.delete()
         issue_activity.delay(

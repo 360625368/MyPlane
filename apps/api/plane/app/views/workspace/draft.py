@@ -32,7 +32,6 @@ from plane.db.models import (
     Issue,
     DraftIssue,
     CycleIssue,
-    ModuleIssue,
     DraftIssueCycle,
     Workspace,
     FileAsset,
@@ -278,6 +277,7 @@ class WorkspaceDraftIssueViewSet(BaseViewSet):
                 "project_id": draft_issue.project_id,
                 "workspace_id": draft_issue.project.workspace_id,
                 "default_assignee_id": draft_issue.project.default_assignee_id,
+                "request": request,
             },
         )
 
@@ -324,21 +324,6 @@ class WorkspaceDraftIssueViewSet(BaseViewSet):
                 )
 
             if request.data.get("module_ids", []):
-                # bulk create the module
-                ModuleIssue.objects.bulk_create(
-                    [
-                        ModuleIssue(
-                            module_id=module,
-                            issue_id=serializer.data.get("id", None),
-                            workspace_id=draft_issue.workspace_id,
-                            project_id=draft_issue.project_id,
-                            created_by_id=draft_issue.created_by_id,
-                            updated_by_id=draft_issue.updated_by_id,
-                        )
-                        for module in request.data.get("module_ids", [])
-                    ],
-                    batch_size=10,
-                )
                 # Update the activity
                 _ = [
                     issue_activity.delay(

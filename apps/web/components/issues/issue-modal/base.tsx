@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { isEqual, xor } from "lodash-es";
+import { isEqual } from "lodash-es";
 import { observer } from "mobx-react";
 import { useParams } from "next/navigation";
 // Plane imports
@@ -133,17 +133,6 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
     fetchCycleDetails(workspaceSlug.toString(), issue.project_id, cycleId);
   };
 
-  const addIssueToModule = async (issue: TIssue, moduleIds: string[]) => {
-    if (!workspaceSlug || !issue.project_id) return;
-
-    await Promise.all([
-      issues.changeModulesInIssue(workspaceSlug.toString(), issue.project_id, issue.id, moduleIds, []),
-      ...moduleIds.map(
-        (moduleId) => issue.project_id && fetchModuleDetails(workspaceSlug.toString(), issue.project_id, moduleId)
-      ),
-    ]);
-  };
-
   const handleCreateMoreToggleChange = (value: boolean) => {
     setCreateMore(value);
   };
@@ -208,12 +197,11 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
         ) {
           await addIssueToCycle(response, payload.cycle_id);
         }
-        if (
-          payload.module_ids &&
-          payload.module_ids.length > 0 &&
-          (!payload.module_ids.includes(moduleId?.toString()) || storeType !== EIssuesStoreType.MODULE)
-        ) {
-          await addIssueToModule(response, payload.module_ids);
+        const responseProjectId = response.project_id;
+        if (responseProjectId && payload.module_ids?.length) {
+          await Promise.all(
+            payload.module_ids.map((id) => fetchModuleDetails(workspaceSlug.toString(), responseProjectId, id))
+          );
         }
       }
 
@@ -286,42 +274,6 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
     }
   };
 
-  const handleModuleChange = async (data: Partial<TIssue>, payload: Partial<TIssue>) => {
-    if (!workspaceSlug || !data?.project_id || !data?.id) return;
-    // return if user is not trying to change the module, i.e
-    // - module_ids is not present in payload
-    // - module_ids is not an array
-    // - module_ids is the same as the current module ids
-    if (
-      !("module_ids" in payload) ||
-      !Array.isArray(payload.module_ids) ||
-      isEqual(data?.module_ids, payload.module_ids)
-    )
-      return;
-
-    const updatedModuleIds = xor(data.module_ids, payload.module_ids);
-    const modulesToAdd: string[] = [];
-    const modulesToRemove: string[] = [];
-
-    for (const moduleId of updatedModuleIds) {
-      if (data.module_ids?.includes(moduleId)) {
-        modulesToRemove.push(moduleId);
-      } else {
-        modulesToAdd.push(moduleId);
-      }
-    }
-    // update modules if there are modules to add or remove
-    if (modulesToAdd.length > 0 || modulesToRemove.length > 0) {
-      await issues.changeModulesInIssue(
-        workspaceSlug.toString(),
-        data.project_id,
-        data.id,
-        modulesToAdd,
-        modulesToRemove
-      );
-    }
-  };
-
   const handleUpdateIssue = async (payload: Partial<TIssue>): Promise<TIssue | undefined> => {
     if (!workspaceSlug || !payload.project_id || !data?.id) return;
 
@@ -329,10 +281,9 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
       if (isDraft) await draftIssues.updateIssue(workspaceSlug.toString(), data.id, payload);
       else if (updateIssue) await updateIssue(payload.project_id, data.id, payload);
 
-      // Run cycle, module, and property changes sequentially to avoid
+      // Run cycle and property changes sequentially to avoid
       // optimistic store writes from racing against each other.
       await handleCycleChange(data, payload);
-      await handleModuleChange(data, payload);
       await handleCreateUpdatePropertyValues({
         issueId: data.id,
         issueTypeId: payload.type_id,

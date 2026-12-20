@@ -71,7 +71,7 @@ class TestIntakeIssueUpdateContract:
     def test_update_with_project_assignee_and_label_succeeds(
         self, api_key_client, workspace, project, intake_issue, create_user
     ):
-        label = Label.objects.create(name="Bug", project=project, workspace=workspace)
+        label = Label.objects.create(name="数据", project=project, workspace=workspace)
         url = self.get_detail_url(workspace.slug, project.id, intake_issue.id)
 
         response = api_key_client.patch(
@@ -81,7 +81,9 @@ class TestIntakeIssueUpdateContract:
         )
 
         assert response.status_code == status.HTTP_200_OK, response.data
-        assert list(IssueAssignee.objects.filter(issue=intake_issue).values_list("assignee_id", flat=True)) == [create_user.id]
+        assert list(IssueAssignee.objects.filter(issue=intake_issue).values_list("assignee_id", flat=True)) == [
+            create_user.id
+        ]
         assert list(intake_issue.labels.values_list("id", flat=True)) == [label.id]
 
     @pytest.mark.django_db

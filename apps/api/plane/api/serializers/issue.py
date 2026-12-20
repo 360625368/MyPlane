@@ -27,7 +27,7 @@ from plane.db.models import (
     User,
     EstimatePoint,
 )
-from plane.utils.issue_requirements import validate_issue_requirements
+from plane.utils.issue_requirements import DeliveryIssueMixin, save_delivery_modules, validate_issue_requirements
 from plane.utils.content_validator import (
     validate_html_content,
     validate_binary_data,
@@ -44,7 +44,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
 
 
-class IssueSerializer(BaseSerializer):
+class IssueSerializer(DeliveryIssueMixin, BaseSerializer):
     """
     Comprehensive work item serializer with full relationship management.
 
@@ -181,9 +181,12 @@ class IssueSerializer(BaseSerializer):
             raise serializers.ValidationError("Estimate point is not valid please pass a valid estimate_point_id")
 
         validate_issue_requirements(data, self.instance)
+        self.validate_delivery(data, "labels")
         return data
 
+    @transaction.atomic
     def create(self, validated_data):
+        module_ids = validated_data.pop("module_ids", None)
         assignees = validated_data.pop("assignees", None)
         labels = validated_data.pop("labels", None)
 
@@ -264,11 +267,13 @@ class IssueSerializer(BaseSerializer):
             except IntegrityError:
                 pass
 
+        save_delivery_modules(issue, module_ids)
         return issue
 
     @transaction.atomic
     def update(self, instance, validated_data):
         instance = Issue.objects.select_for_update().get(pk=instance.pk)
+        module_ids = validated_data.pop("module_ids", None)
         validate_issue_requirements(validated_data, instance, assignee_field="assignees")
         assignees = validated_data.pop("assignees", None)
         labels = validated_data.pop("labels", None)
@@ -323,6 +328,7 @@ class IssueSerializer(BaseSerializer):
 
         # Time updation occues even when other related models are updated
         instance.updated_at = timezone.now()
+        save_delivery_modules(instance, module_ids)
         return super().update(instance, validated_data)
 
     def to_representation(self, instance):

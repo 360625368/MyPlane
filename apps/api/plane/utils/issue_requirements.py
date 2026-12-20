@@ -6,12 +6,13 @@ import re
 import unicodedata
 from html import unescape
 
+from crum import get_current_user
 from django.utils.html import strip_tags
 
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
-from plane.db.models import IssueAssignee, ProjectMember
+from plane.db.models import Issue, IssueAssignee, IssueLabel, Label, Module, ModuleIssue, ProjectMember
 
 MESSAGES = {
     "one_assignee_required": "请选择且只选择 1 位负责人。",
@@ -77,3 +78,135 @@ def validate_intake_requirements(issue_data, project_id):
     data = {"assignees": assignees, "acceptance_criteria": criteria}
     validate_issue_requirements(data)
     return criteria, assignees[0]
+
+
+TYPE_LABELS = {"程序", "Agent", "数据", "运行环境", "文件"}
+MESSAGES.update(
+    {
+        "delivery_label_required": "请选一个类型标签：程序、Agent、数据、运行环境、文件。不是交付物的事不建工作项。",
+        "delivery_label_multiple": "一个工作项只装一个交付物，只能打一个类型标签。",
+        "delivery_module_required": "请把工作项挂到所属模块（工段或产线）下。",
+    }
+)
+
+
+def delivery_error(code, *, lead=None):
+    message = f"只有该模块负责人可以新建交付物，请联系 {lead}。" if lead else MESSAGES[code]
+    detail = {"error": message, "issue_requirements": [code]}
+    if lead:
+        detail["module_lead_name"] = lead
+    raise ValidationError(detail)
+
+
+def validate_delivery_labels(label_ids, project_id):
+    label_ids = set(label_ids)
+    if len(label_ids) > 1:
+        delivery_error("delivery_label_multiple")
+    if not Label.objects.filter(pk__in=label_ids, project_id=project_id, name__in=TYPE_LABELS).exists():
+        delivery_error("delivery_label_required")
+
+
+def delivery_modules(project_id, module_ids):
+    module_ids = set(module_ids or [])
+    modules = list(
+        Module.objects.filter(project_id=project_id, pk__in=module_ids).select_related("lead").order_by("id")
+    )
+    if not modules or len(modules) != len(module_ids):
+        delivery_error("delivery_module_required")
+    return modules
+
+
+def require_delivery_leads(modules, actor):
+    for module in modules:
+        if module.lead_id is None or module.lead_id != getattr(actor, "pk", None):
+            name = (module.lead.display_name or module.lead.username) if module.lead else "未设置负责人"
+            delivery_error("delivery_module_lead_required", lead=name)
+
+
+def prepare_intake_delivery(issue_data, project_id, actor):
+    uuid_list = serializers.ListField(child=serializers.UUIDField())
+    labels = uuid_list.run_validation(issue_data.get("labels", issue_data.get("label_ids", [])))
+    validate_delivery_labels(labels, project_id)
+    modules = delivery_modules(project_id, uuid_list.run_validation(issue_data.get("module_ids", [])))
+    require_delivery_leads(modules, actor)
+    return labels[0], [module.id for module in modules]
+
+
+def save_intake_delivery(issue, label_id, module_ids):
+    IssueLabel.objects.create(
+        issue=issue, label_id=label_id, project_id=issue.project_id, workspace_id=issue.workspace_id
+    )
+    save_delivery_modules(issue, module_ids)
+
+
+def protect_delivery_label(label, new_name=None):
+    if new_name is not None and not isinstance(new_name, str):
+        return
+    if (
+        label.name in TYPE_LABELS
+        and new_name not in TYPE_LABELS
+        and IssueLabel.objects.filter(label=label, issue__deleted_at__isnull=True).exists()
+    ):
+        delivery_error("delivery_label_required")
+
+
+class DeliveryIssueMixin:
+    """Validate and persist module links in the same transaction as the work item."""
+
+    def get_fields(self):
+        fields = super().get_fields()
+        fields["module_ids"] = serializers.ListField(
+            child=serializers.UUIDField(), required=False, allow_null=True, write_only=True
+        )
+        return fields
+
+    def validate_delivery(self, data, label_field):
+        project_id = self.instance.project_id if self.instance else self.context["project_id"]
+        creating = self.instance is None
+        if creating or label_field in data:
+            validate_delivery_labels((getattr(label, "pk", label) for label in data.get(label_field, [])), project_id)
+        parent = data.get("parent")
+        parent_modules = None
+        if creating and parent:
+            parent_modules = delivery_modules(
+                project_id,
+                ModuleIssue.objects.filter(issue=parent, project_id=project_id).values_list("module_id", flat=True),
+            )
+        if creating or "module_ids" in data:
+            ids = data.get("module_ids")
+            if ids is None and parent_modules:
+                ids = [module.id for module in parent_modules]
+            modules = delivery_modules(project_id, ids)
+            if creating:
+                request = self.context.get("request")
+                actor = request.user if request else get_current_user()
+                require_delivery_leads(parent_modules or modules, actor)
+            data["module_ids"] = [module.id for module in modules]
+
+
+def save_delivery_modules(issue, module_ids):
+    if module_ids is None:
+        return
+    links = ModuleIssue.objects.filter(issue=issue)
+    links.exclude(module_id__in=module_ids).delete()
+    existing = set(links.values_list("module_id", flat=True))
+    ModuleIssue.objects.bulk_create(
+        [
+            ModuleIssue(issue=issue, module_id=module_id, project_id=issue.project_id, workspace_id=issue.workspace_id)
+            for module_id in module_ids
+            if module_id not in existing
+        ],
+        ignore_conflicts=True,
+    )
+
+
+def protect_delivery_module_removal(issue_id, module_ids):
+    Issue.objects.select_for_update().filter(pk=issue_id).first()
+    if not ModuleIssue.objects.filter(issue_id=issue_id).exclude(module_id__in=module_ids).exists():
+        delivery_error("delivery_module_required")
+
+
+def protect_delivery_module_deletion(module_id):
+    issue_ids = ModuleIssue.objects.filter(module_id=module_id, issue__deleted_at__isnull=True)
+    for issue_id in issue_ids.order_by("issue_id").values_list("issue_id", flat=True):
+        protect_delivery_module_removal(issue_id, [module_id])

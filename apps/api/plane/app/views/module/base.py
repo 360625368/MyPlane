@@ -25,7 +25,7 @@ from django.db.models import (
     Case,
     When,
 )
-from django.db import models
+from django.db import models, transaction
 from django.db.models.functions import Coalesce, Cast, Concat
 from django.core.serializers.json import DjangoJSONEncoder
 from django.utils import timezone
@@ -61,6 +61,7 @@ from plane.db.models import (
     Project,
     UserRecentVisit,
 )
+from plane.utils.issue_requirements import protect_delivery_module_deletion
 from plane.utils.analytics_plot import burndown_plot
 from plane.utils.timezone_converter import user_timezone_converter
 from plane.bgtasks.webhook_task import model_activity
@@ -722,9 +723,11 @@ class ModuleViewSet(BaseViewSet):
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
     @allow_permission([ROLE.ADMIN], creator=True, model=Module)
+    @transaction.atomic
     def destroy(self, request, slug, project_id, pk):
         module = Module.objects.get(workspace__slug=slug, project_id=project_id, pk=pk)
 
+        protect_delivery_module_deletion(pk)
         module_issues = list(ModuleIssue.objects.filter(module_id=pk).values_list("issue", flat=True))
         _ = [
             issue_activity.delay(

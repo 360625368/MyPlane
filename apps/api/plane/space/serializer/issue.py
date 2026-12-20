@@ -33,7 +33,7 @@ from plane.db.models import (
     IssueVote,
     IssueRelation,
 )
-from plane.utils.issue_requirements import validate_issue_requirements
+from plane.utils.issue_requirements import DeliveryIssueMixin, save_delivery_modules, validate_issue_requirements
 from plane.utils.content_validator import (
     validate_html_content,
     validate_binary_data,
@@ -242,7 +242,7 @@ class IssueCommentSerializer(BaseSerializer):
 
 ##TODO: Find a better way to write this serializer
 ## Find a better approach to save manytomany?
-class IssueCreateSerializer(BaseSerializer):
+class IssueCreateSerializer(DeliveryIssueMixin, BaseSerializer):
     state_detail = StateSerializer(read_only=True, source="state")
     created_by_detail = UserLiteSerializer(read_only=True, source="created_by")
     project_detail = ProjectLiteSerializer(read_only=True, source="project")
@@ -301,9 +301,12 @@ class IssueCreateSerializer(BaseSerializer):
                 raise serializers.ValidationError({"description_binary": "Invalid binary data"})
 
         validate_issue_requirements(data, self.instance)
+        self.validate_delivery(data, "labels")
         return data
 
+    @transaction.atomic
     def create(self, validated_data):
+        module_ids = validated_data.pop("module_ids", None)
         assignees = validated_data.pop("assignees", None)
         labels = validated_data.pop("labels", None)
 
@@ -360,11 +363,13 @@ class IssueCreateSerializer(BaseSerializer):
                 batch_size=10,
             )
 
+        save_delivery_modules(issue, module_ids)
         return issue
 
     @transaction.atomic
     def update(self, instance, validated_data):
         instance = Issue.objects.select_for_update().get(pk=instance.pk)
+        module_ids = validated_data.pop("module_ids", None)
         validate_issue_requirements(validated_data, instance, assignee_field="assignees")
         assignees = validated_data.pop("assignees", None)
         labels = validated_data.pop("labels", None)
@@ -411,6 +416,7 @@ class IssueCreateSerializer(BaseSerializer):
 
         # Time updation occues even when other related models are updated
         instance.updated_at = timezone.now()
+        save_delivery_modules(instance, module_ids)
         return super().update(instance, validated_data)
 
 
