@@ -43,6 +43,7 @@ from plane.app.serializers import (
     IntakeIssueDetailSerializer,
     IssueDescriptionVersionDetailSerializer,
 )
+from plane.utils.issue_requirements import require_workspace_state_admin
 from plane.utils.issue_filters import issue_filters
 from plane.utils.order_queryset import INTAKE_ISSUE_ORDER_BY_ALLOWLIST, sanitize_order_by
 from plane.bgtasks.issue_activities_task import issue_activity
@@ -246,6 +247,7 @@ class IntakeIssueViewSet(BaseViewSet):
         # get the triage state
         triage_state = State.triage_objects.filter(project_id=project_id, workspace__slug=slug).first()
         if not triage_state:
+            require_workspace_state_admin(request, slug, project_id)
             triage_state = State.objects.create(
                 name="Triage",
                 group=StateGroup.TRIAGE.value,
@@ -413,7 +415,10 @@ class IntakeIssueViewSet(BaseViewSet):
             issue_current_instance = json.dumps(IssueDetailSerializer(issue).data, cls=DjangoJSONEncoder)
 
             issue_serializer = IssueCreateSerializer(
-                issue, data=issue_data, partial=True, context={"project_id": project_id, "allow_triage_state": True}
+                issue,
+                data=issue_data,
+                partial=True,
+                context={"project_id": project_id, "allow_triage_state": True, "request": request},
             )
             # Read-only fields are ignored on save, so they are not reported as changes either.
             issue_requested_data = json.dumps(writable_data(issue_serializer, issue_data), cls=DjangoJSONEncoder)

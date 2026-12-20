@@ -30,7 +30,12 @@ from plane.app.permissions import ProjectLitePermission
 from plane.bgtasks.issue_activities_task import issue_activity
 from plane.db.models import Intake, IntakeIssue, Issue, Project, ProjectMember, State, StateGroup, WorkspaceMember
 from plane.db.models import IssueAssignee
-from plane.utils.issue_requirements import prepare_intake_delivery, save_intake_delivery, validate_intake_requirements
+from plane.utils.issue_requirements import (
+    prepare_intake_delivery,
+    require_workspace_state_admin,
+    save_intake_delivery,
+    validate_intake_requirements,
+)
 from plane.utils.host import base_host
 from plane.utils.serializers import writable_data
 from plane.utils.content_validator import validate_html_content
@@ -188,6 +193,7 @@ class IntakeIssueListCreateAPIEndpoint(BaseAPIView):
         triage_state = State.triage_objects.filter(project_id=project_id, workspace__slug=slug).first()
 
         if not triage_state:
+            require_workspace_state_admin(request, slug, project_id)
             triage_state = State.objects.create(
                 name="Triage",
                 group=StateGroup.TRIAGE.value,
@@ -410,7 +416,7 @@ class IntakeIssueDetailAPIEndpoint(BaseAPIView):
             issue_serializer = IssueSerializer(
                 issue,
                 data=issue_data,
-                context={"project_id": project_id, "workspace_id": issue.workspace_id},
+                context={"project_id": project_id, "workspace_id": issue.workspace_id, "request": request},
                 partial=True,
             )
 

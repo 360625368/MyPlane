@@ -212,6 +212,7 @@ class IssueCreateSerializer(DeliveryIssueMixin, BaseSerializer):
         ):
             raise serializers.ValidationError("Estimate point is not valid please pass a valid estimate_point_id")
 
+        self.validate_acceptance(attrs, "assignee_ids")
         validate_issue_requirements(attrs, self.instance, assignee_field="assignee_ids")
         self.validate_delivery(attrs, "label_ids")
         return attrs
@@ -300,6 +301,7 @@ class IssueCreateSerializer(DeliveryIssueMixin, BaseSerializer):
     def update(self, instance, validated_data):
         instance = Issue.objects.select_for_update().get(pk=instance.pk)
         module_ids = validated_data.pop("module_ids", None)
+        self.validate_acceptance(validated_data, "assignee_ids", issue=instance)
         validate_issue_requirements(validated_data, instance, assignee_field="assignee_ids")
         assignees = validated_data.pop("assignee_ids", None)
         labels = validated_data.pop("label_ids", None)

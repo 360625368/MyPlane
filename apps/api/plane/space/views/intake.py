@@ -25,7 +25,12 @@ from plane.app.serializers import (
     IssueStateIntakeSerializer,
 )
 from plane.db.models import IssueAssignee
-from plane.utils.issue_requirements import prepare_intake_delivery, save_intake_delivery, validate_intake_requirements
+from plane.utils.issue_requirements import (
+    prepare_intake_delivery,
+    require_workspace_state_admin,
+    save_intake_delivery,
+    validate_intake_requirements,
+)
 from plane.utils.content_validator import validate_html_content
 from plane.utils.issue_filters import issue_filters
 from plane.bgtasks.issue_activities_task import issue_activity
@@ -152,6 +157,7 @@ class IntakeIssuePublicViewSet(BaseViewSet):
         ).first()
 
         if not triage_state:
+            require_workspace_state_admin(request, project_deploy_board.workspace.slug, project_deploy_board.project_id)
             triage_state = State.objects.create(
                 name="Triage",
                 group=StateGroup.TRIAGE.value,
@@ -243,7 +249,7 @@ class IntakeIssuePublicViewSet(BaseViewSet):
             issue,
             data=issue_data,
             partial=True,
-            context={"project_id": project_deploy_board.project_id, "allow_triage_state": True},
+            context={"project_id": project_deploy_board.project_id, "allow_triage_state": True, "request": request},
         )
 
         if issue_serializer.is_valid():

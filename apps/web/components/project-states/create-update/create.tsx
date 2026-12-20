@@ -55,7 +55,7 @@ export const StateCreate = observer(function StateCreate(props: TStateCreate) {
         setToast({
           type: "error",
           title: "Error!",
-          message: errorStatus.data.error ?? "State could not be created. Please try again.",
+          message: errorStatus?.data?.error ?? "State could not be created. Please try again.",
         });
         return { status: "error" };
       }

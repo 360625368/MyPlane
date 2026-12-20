@@ -40,7 +40,7 @@ export const StateUpdate = observer(function StateUpdate(props: TStateUpdate) {
       handleClose();
       return { status: "success" };
     } catch (error) {
-      const errorStatus = error as { status: number };
+      const errorStatus = error as { status: number; data?: { error?: string } };
       if (errorStatus?.status === 400) {
         setToast({
           type: "error",
@@ -52,7 +52,7 @@ export const StateUpdate = observer(function StateUpdate(props: TStateUpdate) {
         setToast({
           type: "error",
           title: "Error!",
-          message: "State could not be updated. Please try again.",
+          message: errorStatus?.data?.error ?? "State could not be updated. Please try again.",
         });
         return { status: "error" };
       }

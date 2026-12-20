@@ -16,6 +16,7 @@ from plane.api.serializers import StateSerializer
 from plane.app.permissions import ProjectAdminPermission, ProjectEntityPermission
 from plane.db.models import Issue, State
 from .base import BaseAPIView
+from plane.utils.issue_requirements import require_workspace_state_admin
 from plane.utils.openapi import (
     state_docs,
     STATE_ID_PARAMETER,
@@ -48,6 +49,9 @@ class StateListCreateAPIEndpoint(BaseAPIView):
     def get_permissions(self):
         if self.request.method in SAFE_METHODS:
             return [ProjectEntityPermission()]
+        require_workspace_state_admin(
+            self.request, self.kwargs["slug"], self.kwargs["project_id"], self.kwargs.get("state_id")
+        )
         return [ProjectAdminPermission()]
 
     def get_queryset(self):
@@ -176,6 +180,9 @@ class StateDetailAPIEndpoint(BaseAPIView):
     def get_permissions(self):
         if self.request.method in SAFE_METHODS:
             return [ProjectEntityPermission()]
+        require_workspace_state_admin(
+            self.request, self.kwargs["slug"], self.kwargs["project_id"], self.kwargs.get("state_id")
+        )
         return [ProjectAdminPermission()]
 
     def get_queryset(self):

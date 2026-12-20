@@ -91,7 +91,7 @@ class PlaneClient:
         if not 200 <= response.status_code < 300:
             retry = response.headers.get("retry-after")
             suffix = f"; retry after {retry}" if response.status_code == 429 and retry else ""
-            if response.status_code == 400 and method in {"POST", "PATCH", "PUT", "DELETE"}:
+            if response.status_code in {400, 403} and method in {"POST", "PATCH", "PUT", "DELETE"}:
                 try:
                     payload = response.json()
                 except ValueError:
@@ -101,6 +101,8 @@ class PlaneClient:
                     messages = {
                         "one_assignee_required": "请选择且只选择 1 位负责人。",
                         "acceptance_criteria_required": "顶层工作项必须填写验收标准，请写清做到什么算完。",
+                        "self_acceptance_forbidden": "Accepted 要由接收方确认，负责人不能自己验收。",
+                        "workspace_state_admin_required": "状态全公司共用一套，只有工作区管理员能改。",
                         "delivery_label_required": "请选一个类型标签：程序、Agent、数据、运行环境、文件。不是交付物的事不建工作项。",
                         "delivery_label_multiple": "一个工作项只装一个交付物，只能打一个类型标签。",
                         "delivery_module_required": "请把工作项挂到所属模块（工段或产线）下。",

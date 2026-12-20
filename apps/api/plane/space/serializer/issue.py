@@ -300,6 +300,7 @@ class IssueCreateSerializer(DeliveryIssueMixin, BaseSerializer):
             if not is_valid:
                 raise serializers.ValidationError({"description_binary": "Invalid binary data"})
 
+        self.validate_acceptance(data, "assignees")
         validate_issue_requirements(data, self.instance)
         self.validate_delivery(data, "labels")
         return data
@@ -370,6 +371,7 @@ class IssueCreateSerializer(DeliveryIssueMixin, BaseSerializer):
     def update(self, instance, validated_data):
         instance = Issue.objects.select_for_update().get(pk=instance.pk)
         module_ids = validated_data.pop("module_ids", None)
+        self.validate_acceptance(validated_data, "assignees", issue=instance)
         validate_issue_requirements(validated_data, instance, assignee_field="assignees")
         assignees = validated_data.pop("assignees", None)
         labels = validated_data.pop("labels", None)

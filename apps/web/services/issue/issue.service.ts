@@ -5,6 +5,7 @@
  */
 
 // plane imports
+import { setToast } from "@plane/blocks/toast";
 import { API_BASE_URL } from "@plane/constants";
 import { EIssueServiceType } from "@plane/types";
 import type {
@@ -227,7 +228,11 @@ export class IssueService extends APIService {
     return this.patch(`/api/workspaces/${workspaceSlug}/projects/${projectId}/${this.serviceType}/${issueId}/`, data)
       .then((response) => response?.data)
       .catch((error) => {
-        throw error?.response?.data;
+        const data = error?.response?.data;
+        if (data?.issue_requirements?.includes("self_acceptance_forbidden")) {
+          setToast({ type: "error", title: "无法验收", message: "Accepted 要由接收方确认，负责人不能自己验收。" });
+        }
+        throw data;
       });
   }
 

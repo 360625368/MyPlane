@@ -5,14 +5,26 @@
 import re
 import unicodedata
 from html import unescape
+from functools import wraps
 
 from crum import get_current_user
 from django.utils.html import strip_tags
 
 from rest_framework import serializers
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from plane.db.models import Issue, IssueAssignee, IssueLabel, Label, Module, ModuleIssue, ProjectMember
+from plane.db.models import (
+    Issue,
+    IssueAssignee,
+    IssueLabel,
+    Label,
+    Module,
+    ModuleIssue,
+    Project,
+    ProjectMember,
+    State,
+    WorkspaceMember,
+)
 
 MESSAGES = {
     "one_assignee_required": "请选择且只选择 1 位负责人。",
@@ -160,6 +172,13 @@ class DeliveryIssueMixin:
         )
         return fields
 
+    def validate_acceptance(self, data, assignee_field, issue=None):
+        issue = issue if issue is not None else self.instance
+        project_id = issue.project_id if issue is not None else self.context["project_id"]
+        request = self.context.get("request")
+        actor = request.user if request else get_current_user()
+        validate_issue_acceptance(data, issue, project_id, actor, assignee_field=assignee_field)
+
     def validate_delivery(self, data, label_field):
         project_id = self.instance.project_id if self.instance else self.context["project_id"]
         creating = self.instance is None
@@ -210,3 +229,62 @@ def protect_delivery_module_deletion(module_id):
     issue_ids = ModuleIssue.objects.filter(module_id=module_id, issue__deleted_at__isnull=True)
     for issue_id in issue_ids.order_by("issue_id").values_list("issue_id", flat=True):
         protect_delivery_module_removal(issue_id, [module_id])
+
+
+G_CHOCO_QUANT = "g-choco-quant"
+MESSAGES["self_acceptance_forbidden"] = "Accepted 要由接收方确认，负责人不能自己验收。"
+STATE_CONFIGURATION_MESSAGE = "状态全公司共用一套，只有工作区管理员能改。"
+
+
+def validate_issue_acceptance(data, issue, project_id, actor, *, assignee_field="assignees"):
+    if issue is not None and "state" not in data:
+        return
+    if not Project.objects.filter(pk=project_id, workspace__slug=G_CHOCO_QUANT).exists():
+        return
+    state = data.get("state")
+    if state is None:
+        states = State.objects.filter(project_id=project_id, is_triage=False)
+        state = states.filter(default=True).first() or states.first()
+    if state is None or state.name.strip().casefold() != "accepted" or (issue and issue.state_id == state.id):
+        return
+
+    actor_id = getattr(actor, "pk", None)
+    # Reassigning and accepting in a single write must not bypass the rule.
+    proposed = {getattr(member, "pk", member) for member in data.get(assignee_field, ())}
+    if actor_id in proposed or (
+        issue is not None and IssueAssignee.objects.filter(issue=issue, assignee_id=actor_id).exists()
+    ):
+        delivery_error("self_acceptance_forbidden")
+
+
+def require_workspace_state_admin(request, slug, project_id, state_id=None):
+    if slug != G_CHOCO_QUANT or request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return
+    if request.method in {"PUT", "PATCH"}:
+        if "name" not in request.data:
+            return
+        old_name = (
+            State.objects.filter(pk=state_id, project_id=project_id, workspace__slug=slug)
+            .values_list("name", flat=True)
+            .first()
+        )
+        if old_name is None or old_name == request.data["name"]:
+            return
+    if not WorkspaceMember.objects.filter(workspace__slug=slug, member=request.user, role=20, is_active=True).exists():
+        raise PermissionDenied(
+            {
+                "error": STATE_CONFIGURATION_MESSAGE,
+                "issue_requirements": ["workspace_state_admin_required"],
+            }
+        )
+
+
+def protect_project_state_configuration(view):
+    @wraps(view)
+    def wrapped(self, request, slug, project_id, pk=None):
+        require_workspace_state_admin(request, slug, project_id, pk)
+        if pk is None:
+            return view(self, request, slug=slug, project_id=project_id)
+        return view(self, request, slug=slug, project_id=project_id, pk=pk)
+
+    return wrapped

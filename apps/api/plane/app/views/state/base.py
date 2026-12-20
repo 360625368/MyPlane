@@ -20,6 +20,7 @@ from plane.app.serializers import StateSerializer
 from plane.app.permissions import ROLE, allow_permission
 from plane.db.models import State, Issue
 from plane.utils.cache import invalidate_cache
+from plane.utils.issue_requirements import protect_project_state_configuration
 
 
 class StateViewSet(BaseViewSet):
@@ -54,6 +55,7 @@ class StateViewSet(BaseViewSet):
         return super().retrieve(request, slug=slug, project_id=project_id, pk=pk)
 
     @invalidate_cache(path="workspaces/:slug/states/", url_params=True, user=False)
+    @protect_project_state_configuration
     @allow_permission([ROLE.ADMIN])
     def create(self, request, slug, project_id):
         try:
@@ -70,6 +72,7 @@ class StateViewSet(BaseViewSet):
                 )
             raise
 
+    @protect_project_state_configuration
     @allow_permission([ROLE.ADMIN])
     def partial_update(self, request, slug, project_id, pk):
         try:
@@ -125,6 +128,7 @@ class StateViewSet(BaseViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @invalidate_cache(path="workspaces/:slug/states/", url_params=True, user=False)
+    @protect_project_state_configuration
     @allow_permission([ROLE.ADMIN])
     def destroy(self, request, slug, project_id, pk):
         state = State.objects.get(is_triage=False, pk=pk, project_id=project_id, workspace__slug=slug)

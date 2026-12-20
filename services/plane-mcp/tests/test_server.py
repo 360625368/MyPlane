@@ -292,3 +292,33 @@ def test_mcp_delivery_creation_propagates_validation(code, expected):
             assert any(expected in block.text for block in result.content)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "tool,resource,status,code,message",
+    [
+        ("update_resource", "work_item", 400, "self_acceptance_forbidden", "Accepted 要由接收方确认，负责人不能自己验收。"),
+        ("create_resource", "state", 403, "workspace_state_admin_required", "状态全公司共用一套，只有工作区管理员能改。"),
+        ("update_resource", "state", 403, "workspace_state_admin_required", "状态全公司共用一套，只有工作区管理员能改。"),
+        ("delete_resource", "state", 403, "workspace_state_admin_required", "状态全公司共用一套，只有工作区管理员能改。"),
+    ],
+)
+def test_mcp_propagates_workflow_permission_errors(tool, resource, status, code, message):
+    def handler(request):
+        expected = {"create_resource": "POST", "update_resource": "PATCH", "delete_resource": "DELETE"}
+        assert request.method == expected[tool]
+        return httpx.Response(status, json={"issue_requirements": [code]})
+
+    async def run():
+        server = create_server(make_client(handler))
+        args = {"resource": resource, "project_id": str(PROJECT)}
+        if tool != "create_resource":
+            args["item_id"] = str(ITEM)
+        if tool == "delete_resource":
+            args["confirmed"] = True
+        else:
+            args["data"] = {"name": "Changed"}
+        with pytest.raises(Exception, match=message):
+            await server.call_tool(tool, args)
+
+    asyncio.run(run())

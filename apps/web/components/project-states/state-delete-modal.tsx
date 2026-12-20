@@ -42,7 +42,8 @@ export const StateDeleteModal = observer(function StateDeleteModal(props: TState
       await deleteState(workspaceSlug.toString(), data.project_id, data.id);
       handleClose();
     } catch (err) {
-      if ((err as { status?: number })?.status === 400)
+      const error = err as { status?: number; data?: { error?: string } };
+      if (error?.status === 400)
         setToast({
           type: "error",
           title: "Error!",
@@ -53,7 +54,7 @@ export const StateDeleteModal = observer(function StateDeleteModal(props: TState
         setToast({
           type: "error",
           title: "Error!",
-          message: "State could not be deleted. Please try again.",
+          message: error?.data?.error ?? "State could not be deleted. Please try again.",
         });
     } finally {
       setIsDeleteLoading(false);

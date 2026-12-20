@@ -65,7 +65,7 @@ export const StateQuickActions = observer(function StateQuickActions(props: TSta
         message:
           errorStatus.status === 400
             ? "This state contains some work items within it, please move them to some other state to delete this state."
-            : "State could not be deleted. Please try again.",
+            : (errorStatus?.data?.error ?? "State could not be deleted. Please try again."),
       });
     } finally {
       setIsDeleting(false);
