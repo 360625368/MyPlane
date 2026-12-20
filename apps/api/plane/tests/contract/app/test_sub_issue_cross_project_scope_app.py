@@ -26,6 +26,7 @@ from rest_framework import status
 
 from plane.db.models import (
     Issue,
+    IssueAssignee,
     Project,
     ProjectMember,
 )
@@ -107,7 +108,9 @@ def sub_a(db, workspace, project_a, parent_a, create_user):
 
 @pytest.fixture
 def orphan_a(db, workspace, project_a, create_user):
-    return _make_issue("A orphan", project_a, workspace, create_user)
+    issue = _make_issue("A orphan", project_a, workspace, create_user)
+    IssueAssignee.objects.create(issue=issue, assignee=create_user, project=project_a, workspace=workspace)
+    return issue
 
 
 @pytest.mark.contract

@@ -6,7 +6,9 @@ import pytest
 from rest_framework import status
 
 from plane.celery import app as celery_app
-from plane.db.models import Intake, IntakeIssue, Issue, IssueActivity, Label, Project, ProjectMember, State
+from plane.db.models import (
+    Intake, IntakeIssue, Issue, IssueActivity, IssueAssignee, Label, Project, ProjectMember, State,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -42,7 +44,14 @@ def project(db, workspace, create_user):
 @pytest.fixture
 def intake_issue(db, project, workspace, create_user):
     intake = Intake.objects.create(name="Intake", project=project, workspace=workspace, is_default=True)
-    issue = Issue.objects.create(name="Intake Issue", project=project, workspace=workspace, created_by=create_user)
+    issue = Issue.objects.create(
+        name="Intake Issue",
+        project=project,
+        workspace=workspace,
+        created_by=create_user,
+        acceptance_criteria="更新后可在收件箱读取工作项。",
+    )
+    IssueAssignee.objects.create(issue=issue, assignee=create_user, project=project, workspace=workspace)
     IntakeIssue.objects.create(intake=intake, issue=issue, project=project, workspace=workspace)
     return issue
 
@@ -72,7 +81,7 @@ class TestIntakeIssueUpdateContract:
         )
 
         assert response.status_code == status.HTTP_200_OK, response.data
-        assert list(intake_issue.assignees.values_list("id", flat=True)) == [create_user.id]
+        assert list(IssueAssignee.objects.filter(issue=intake_issue).values_list("assignee_id", flat=True)) == [create_user.id]
         assert list(intake_issue.labels.values_list("id", flat=True)) == [label.id]
 
     @pytest.mark.django_db

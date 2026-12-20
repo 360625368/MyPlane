@@ -92,7 +92,7 @@ Docker 默认只映射宿主机回环地址。容器访问宿主机 Plane 使用
 
 resource 取值：project、work_item、comment、link、cycle、module、state、label。除 project 外要求 project_id；评论和链接额外要求 work_item_id。路径中的 ID 使用 UUID。list_resources 的 query 原样传递 CE 支持的过滤和分页参数；每次只取一页并保留原始分页结果，不自动遍历整个工作空间。
 
-创建示例：`create_resource(resource="work_item", project_id="<UUID>", data={"name":"修复登录", "description_html":"<p>复现步骤</p>", "priority":"high"})`。先查询成员、状态、标签取得 UUID 后再指定 assignees、state 和 labels；评论使用 comment_html。
+创建示例：`create_resource(resource="work_item", project_id="<UUID>", data={"name":"修复登录", "assignees":["<成员 UUID>"], "acceptance_criteria":"使用有效账号登录后进入工作台。", "priority":"high"})`。每个工作项须有且仅有一个负责人。顶层工作项须填写纯文本 `acceptance_criteria`，子工作项通过 `parent` 指定父项，可省略验收标准。使用 `get_resource(resource="work_item", ...)` 读取该字段。评论使用 `comment_html`。
 
 `PLANE_MCP_READ_ONLY=true` 隐藏所有写工具，并在 HTTP 客户端层拒绝写请求。删除确认标志是客户端交互约定，不是独立授权边界。上游报错返回 HTTP 状态码，429 保留 Retry-After，不输出密钥或上游原始错误页，也不自动重试写操作。
 

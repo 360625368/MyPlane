@@ -396,6 +396,19 @@ export const IssueFormRoot = observer(function IssueFormRoot(props: IssueFormPro
               />
             </DialogHeader>
             <DialogBody tabIndex={0} render={<div className="vertical-scrollbar scrollbar-sm" />}>
+              <label className="mb-3 flex flex-col gap-1 text-body-sm-medium">
+                验收标准{watch("parent_id") ? "（选填）" : "（必填）"}
+                <textarea
+                  name="acceptance_criteria"
+                  className="min-h-16 rounded border border-subtle bg-layer-1 px-2 py-1 text-body-sm-regular"
+                  placeholder="写清做到什么算完"
+                  value={watch("acceptance_criteria") ?? ""}
+                  onChange={(event) => {
+                    setValue("acceptance_criteria", event.target.value, { shouldDirty: true });
+                    handleFormChange();
+                  }}
+                />
+              </label>
               <IssueDescriptionEditor
                 control={control}
                 isDraft={isDraft}

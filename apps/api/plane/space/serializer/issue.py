@@ -3,6 +3,7 @@
 # See the LICENSE file for details.
 
 # Django imports
+from django.db import transaction
 from django.utils import timezone
 
 # Third Party imports
@@ -32,6 +33,7 @@ from plane.db.models import (
     IssueVote,
     IssueRelation,
 )
+from plane.utils.issue_requirements import validate_issue_requirements
 from plane.utils.content_validator import (
     validate_html_content,
     validate_binary_data,
@@ -298,6 +300,7 @@ class IssueCreateSerializer(BaseSerializer):
             if not is_valid:
                 raise serializers.ValidationError({"description_binary": "Invalid binary data"})
 
+        validate_issue_requirements(data, self.instance)
         return data
 
     def create(self, validated_data):
@@ -359,7 +362,10 @@ class IssueCreateSerializer(BaseSerializer):
 
         return issue
 
+    @transaction.atomic
     def update(self, instance, validated_data):
+        instance = Issue.objects.select_for_update().get(pk=instance.pk)
+        validate_issue_requirements(validated_data, instance, assignee_field="assignees")
         assignees = validated_data.pop("assignees", None)
         labels = validated_data.pop("labels", None)
 

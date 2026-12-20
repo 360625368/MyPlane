@@ -9,6 +9,7 @@ import type { TIssuePriorities } from "../issues";
 export type TWorkspaceDraftIssue = {
   id: string;
   name: string;
+  acceptance_criteria?: string;
   sort_order: number;
 
   state_id: string | undefined;

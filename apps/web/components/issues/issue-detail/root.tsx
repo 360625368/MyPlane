@@ -96,10 +96,13 @@ export const IssueDetailRoot = observer(function IssueDetailRoot(props: TIssueDe
           await updateIssue(workspaceSlug, projectId, issueId, data);
         } catch (error) {
           console.log("Error in updating issue:", error);
+          const message = error && typeof error === "object" && "error" in error ? error.error : undefined;
           setToast({
             title: t("common.error.label"),
             type: "error",
-            message: t("entity.update.failed", { entity: t("issue.label") }),
+            message:
+              (Array.isArray(message) ? message.join("") : typeof message === "string" ? message : undefined) ??
+              t("entity.update.failed", { entity: t("issue.label") }),
           });
         }
       },

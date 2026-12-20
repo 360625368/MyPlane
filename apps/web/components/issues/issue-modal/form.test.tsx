@@ -77,7 +77,12 @@ describe("work item form submission", () => {
         </Dialog>
       </div>
     );
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: title } });
+    const criteria = screen.getByRole("textbox", { name: /验收标准/ });
+    expect(criteria).toBeTruthy();
+    fireEvent.change(criteria, { target: { value: "导出文件包含全部可见行。" } });
+    fireEvent.change(screen.getAllByRole("textbox").find((input) => input !== criteria)!, {
+      target: { value: title },
+    });
     await userEvent.click(screen.getByRole("button", { name: /^update$/ }));
     await waitFor(() =>
       expect(onSubmit).toHaveBeenCalledWith(
@@ -85,6 +90,7 @@ describe("work item form submission", () => {
           id: "issue",
           project_id: "project",
           description_html: "<p></p>",
+          acceptance_criteria: "导出文件包含全部可见行。",
           ...(title !== "Original" ? { name: title } : {}),
         }),
         false

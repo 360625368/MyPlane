@@ -253,7 +253,9 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
       setToast({
         type: "error",
         title: t("error"),
-        message: error?.error ?? t(is_draft_issue ? "draft_creation_failed" : "issue_creation_failed"),
+        message:
+          (Array.isArray(error?.error) ? error.error.join("") : error?.error) ??
+          t(is_draft_issue ? "draft_creation_failed" : "issue_creation_failed"),
       });
       throw error;
     }
@@ -354,8 +356,9 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
       setToast({
         type: "error",
         title: t("error"),
-        message: error?.error ?? t("issue_could_not_be_updated"),
+        message: (Array.isArray(error?.error) ? error.error.join("") : error?.error) ?? t("issue_could_not_be_updated"),
       });
+      throw error;
     }
   };
 

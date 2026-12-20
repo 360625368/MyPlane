@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 from rest_framework import status
 
-from plane.db.models import Issue, Project, ProjectMember, State, User
+from plane.db.models import Issue, IssueAssignee, Project, ProjectMember, State, User
 
 
 @pytest.fixture
@@ -41,12 +41,16 @@ def project(db, workspace, create_user):
 @pytest.fixture
 def create_issue(db, project, workspace, create_user):
     """Create an existing work item to update/assign in tests."""
-    return Issue.objects.create(
+    issue = Issue.objects.create(
         name="Existing Issue",
+        acceptance_criteria="修改后可以在详情页读到更新。",
         project=project,
         workspace=workspace,
         created_by=create_user,
     )
+
+    IssueAssignee.objects.create(issue=issue, assignee=create_user, project=project, workspace=workspace)
+    return issue
 
 
 @pytest.fixture
@@ -81,12 +85,20 @@ class TestIssueNotificationContract:
         return f"/api/v1/workspaces/{workspace_slug}/projects/{project_id}/issues/{issue_id}/"
 
     @pytest.mark.django_db
-    def test_create_issue_triggers_notification(self, api_key_client, workspace, project):
+    def test_create_issue_triggers_notification(self, api_key_client, workspace, project, create_user):
         """Creating a work item via the external API dispatches a notifying activity."""
         url = self.get_list_url(workspace.slug, project.id)
 
         with patch("plane.api.views.issue.issue_activity") as mock_issue_activity:
-            response = api_key_client.post(url, {"name": "New Issue"}, format="json")
+            response = api_key_client.post(
+                url,
+                {
+                    "name": "New Issue",
+                    "assignees": [str(create_user.id)],
+                    "acceptance_criteria": "新工作项可在项目中打开。",
+                },
+                format="json",
+            )
 
         assert response.status_code == status.HTTP_201_CREATED
         assert Issue.objects.filter(name="New Issue").exists()

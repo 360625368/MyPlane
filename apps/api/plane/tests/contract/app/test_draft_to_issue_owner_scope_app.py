@@ -124,7 +124,11 @@ class TestDraftToIssueOwnerScope:
 
         response = session_client.post(
             draft_to_issue_url(workspace.slug, draft.id),
-            {"name": "Converted issue"},
+            {
+                "name": "Converted issue",
+                "assignee_ids": [str(draft.created_by_id)],
+                "acceptance_criteria": "转换后可在项目中打开工作项。",
+            },
             format="json",
         )
 

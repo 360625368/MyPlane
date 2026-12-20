@@ -8,6 +8,7 @@ import json
 # Django imports
 from django.core.serializers.json import DjangoJSONEncoder
 from django.utils import timezone
+from django.db import transaction
 from django.db.models import Q, Value, UUIDField
 from django.db.models.functions import Coalesce
 from django.contrib.postgres.aggregates import ArrayAgg
@@ -28,6 +29,8 @@ from plane.api.serializers import (
 from plane.app.permissions import ProjectLitePermission
 from plane.bgtasks.issue_activities_task import issue_activity
 from plane.db.models import Intake, IntakeIssue, Issue, Project, ProjectMember, State, StateGroup, WorkspaceMember
+from plane.db.models import IssueAssignee
+from plane.utils.issue_requirements import validate_intake_requirements
 from plane.utils.host import base_host
 from plane.utils.serializers import writable_data
 from plane.utils.content_validator import validate_html_content
@@ -146,6 +149,7 @@ class IntakeIssueListCreateAPIEndpoint(BaseAPIView):
             400: INVALID_REQUEST_RESPONSE,
         },
     )
+    @transaction.atomic
     def post(self, request, slug, project_id):
         """Create intake work item
 
@@ -176,6 +180,8 @@ class IntakeIssueListCreateAPIEndpoint(BaseAPIView):
         ]:
             return Response({"error": "Invalid priority"}, status=status.HTTP_400_BAD_REQUEST)
 
+        criteria, assignee_id = validate_intake_requirements(request.data.get("issue", {}), project_id)
+
         # get the triage state
         triage_state = State.triage_objects.filter(project_id=project_id, workspace__slug=slug).first()
 
@@ -204,7 +210,11 @@ class IntakeIssueListCreateAPIEndpoint(BaseAPIView):
             description_html=safe_description_html,
             priority=issue_data.get("priority", "none"),
             project_id=project_id,
+            acceptance_criteria=criteria,
             state_id=triage_state.id,
+        )
+        IssueAssignee.objects.create(
+            issue=issue, assignee_id=assignee_id, project_id=issue.project_id, workspace_id=issue.workspace_id
         )
 
         # create an intake issue

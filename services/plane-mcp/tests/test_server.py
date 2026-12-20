@@ -1,4 +1,5 @@
 import asyncio
+import json
 from uuid import UUID
 
 import httpx
@@ -219,5 +220,49 @@ def test_personal_keys_are_isolated_and_never_fall_back():
         assert set(keys) == {"plane_api_alice", "plane_api_bob"}
         with pytest.raises(ValueError, match="personal Plane"):
             await client.request("GET", "users/me/")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("tool,method", [("create_resource", "POST"), ("update_resource", "PATCH")])
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        ("one_assignee_required", "请选择且只选择 1 位负责人。"),
+        ("acceptance_criteria_required", "顶层工作项必须填写验收标准"),
+    ],
+)
+def test_mcp_work_item_requirements_are_reported_in_chinese(tool, method, code, expected):
+    def handler(request):
+        assert request.method == method
+        assert "/work-items/" in request.url.path
+        return httpx.Response(400, json={"issue_requirements": [code]})
+
+    async def run():
+        server = create_server(make_client(handler))
+        args = {"resource": "work_item", "project_id": str(PROJECT), "data": {"name": "Task"}}
+        if method == "PATCH":
+            args["item_id"] = str(ITEM)
+        with pytest.raises(Exception, match=expected):
+            await server.call_tool(tool, args)
+
+    asyncio.run(run())
+
+@pytest.mark.parametrize("child", [False, True], ids=["top-level", "child"])
+def test_mcp_forwards_valid_work_item_fields(child):
+    data = {"name": "Task", "assignees": [str(ITEM)]}
+    data.update({"parent": str(ITEM)} if child else {"acceptance_criteria": "导出文件包含全部可见行。"})
+
+    def handler(request):
+        assert json.loads(request.content) == data
+        return httpx.Response(201, json={"id": str(ITEM), **data})
+
+    async def run():
+        server = create_server(make_client(handler))
+        async with create_connected_server_and_client_session(server._mcp_server) as session:
+            result = await session.call_tool(
+                "create_resource", {"resource": "work_item", "project_id": str(PROJECT), "data": data}
+            )
+            assert not result.isError
 
     asyncio.run(run())

@@ -14,7 +14,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from plane.api.serializers import IssueSerializer
-from plane.db.models import APIToken, Issue, Project, ProjectMember, WorkspaceMember
+from plane.db.models import IssueAssignee, APIToken, Issue, Project, ProjectMember, WorkspaceMember
 from plane.tests.factories import UserFactory
 
 
@@ -36,7 +36,9 @@ def test_patch_does_not_set_read_only_field(workspace, create_user, field, value
     ProjectMember.objects.create(project=project, member=create_user, workspace=workspace, role=20)
     ProjectMember.objects.create(project=project, member=member, workspace=workspace, role=15)
     issue = Issue(name="I", workspace=workspace, project=project)
+    issue.acceptance_criteria = "提交后可以读取工作项。"
     issue.save(created_by_id=create_user.id)
+    IssueAssignee.objects.create(issue=issue, assignee=create_user, project=project, workspace=workspace)
     original = getattr(issue, field)
     token = APIToken.objects.create(user=member, label="Member Token", token="member-read-only-fields-token")
     client = APIClient()

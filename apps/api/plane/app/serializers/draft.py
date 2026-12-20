@@ -358,6 +358,7 @@ class DraftIssueSerializer(BaseSerializer):
             "updated_by",
             "type_id",
             "description_html",
+            "acceptance_criteria",
         ]
         read_only_fields = fields
 

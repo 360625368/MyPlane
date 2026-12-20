@@ -91,6 +91,20 @@ class PlaneClient:
         if not 200 <= response.status_code < 300:
             retry = response.headers.get("retry-after")
             suffix = f"; retry after {retry}" if response.status_code == 429 and retry else ""
+            if response.status_code == 400 and method in {"POST", "PATCH", "PUT"}:
+                try:
+                    payload = response.json()
+                except ValueError:
+                    payload = None
+                codes = payload.get("issue_requirements") if isinstance(payload, dict) else None
+                if isinstance(codes, list):
+                    messages = {
+                        "one_assignee_required": "请选择且只选择 1 位负责人。",
+                        "acceptance_criteria_required": "顶层工作项必须填写验收标准，请写清做到什么算完。",
+                    }
+                    message = "".join(messages.get(code, "") for code in codes if isinstance(code, str))
+                    if message:
+                        raise ValueError(message)
             if response.status_code == 400 and method == "PATCH" and data and "edits" in data:
                 try:
                     payload = response.json()

@@ -61,6 +61,7 @@ from plane.db.models import (
     ProjectMember,
     UserRecentVisit,
 )
+from plane.utils.issue_requirements import validate_issue_requirements
 from plane.utils.filters import ComplexFilterBackend, IssueFilterSet
 from plane.utils.global_paginator import paginate
 from plane.utils.grouper import (
@@ -1136,6 +1137,11 @@ class IssueBulkUpdateDateEndpoint(BaseAPIView):
         issues = list(Issue.objects.filter(id__in=issue_ids, workspace__slug=slug, project_id=project_id))
         issues_dict = {str(issue.id): issue for issue in issues}
         issues_to_update = []
+
+        for update in updates:
+            issue = issues_dict.get(update["id"])
+            if issue and (update.get("start_date") or update.get("target_date")):
+                validate_issue_requirements({}, issue)
 
         for update in updates:
             issue_id = update["id"]

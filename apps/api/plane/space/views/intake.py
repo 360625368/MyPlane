@@ -7,6 +7,7 @@ import json
 
 # Django import
 from django.utils import timezone
+from django.db import transaction
 from django.db.models import Q, OuterRef, Func, F, Prefetch
 from django.core.serializers.json import DjangoJSONEncoder
 
@@ -23,6 +24,8 @@ from plane.app.serializers import (
     IssueCreateSerializer,
     IssueStateIntakeSerializer,
 )
+from plane.db.models import IssueAssignee
+from plane.utils.issue_requirements import validate_intake_requirements
 from plane.utils.content_validator import validate_html_content
 from plane.utils.issue_filters import issue_filters
 from plane.bgtasks.issue_activities_task import issue_activity
@@ -105,6 +108,7 @@ class IntakeIssuePublicViewSet(BaseViewSet):
         issues_data = IssueStateIntakeSerializer(issues, many=True).data
         return Response(issues_data, status=status.HTTP_200_OK)
 
+    @transaction.atomic
     def create(self, request, anchor, intake_id):
         project_deploy_board = DeployBoard.objects.get(anchor=anchor, entity_name="project")
         if project_deploy_board.intake is None:
@@ -134,6 +138,10 @@ class IntakeIssuePublicViewSet(BaseViewSet):
         ]:
             return Response({"error": "Invalid priority"}, status=status.HTTP_400_BAD_REQUEST)
 
+        criteria, assignee_id = validate_intake_requirements(
+            request.data.get("issue", {}), project_deploy_board.project_id
+        )
+
         # get the triage state
         triage_state = State.triage_objects.filter(
             project_id=project_deploy_board.project_id, workspace_id=project_deploy_board.workspace_id
@@ -162,7 +170,11 @@ class IntakeIssuePublicViewSet(BaseViewSet):
             description_html=safe_description_html,
             priority=request.data.get("issue", {}).get("priority", "low"),
             project_id=project_deploy_board.project_id,
+            acceptance_criteria=criteria,
             state_id=triage_state.id,
+        )
+        IssueAssignee.objects.create(
+            issue=issue, assignee_id=assignee_id, project_id=issue.project_id, workspace_id=issue.workspace_id
         )
 
         # Create an Issue Activity

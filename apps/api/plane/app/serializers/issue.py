@@ -6,7 +6,7 @@
 from django.utils import timezone
 from django.core.validators import URLValidator
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 
 # Third Party imports
 from rest_framework import serializers
@@ -43,6 +43,7 @@ from plane.db.models import (
     ProjectMember,
     EstimatePoint,
 )
+from plane.utils.issue_requirements import validate_issue_requirements
 from plane.utils.content_validator import (
     validate_html_content,
     validate_binary_data,
@@ -156,14 +157,21 @@ class IssueCreateSerializer(BaseSerializer):
             if not is_valid:
                 raise serializers.ValidationError({"description_binary": "Invalid binary data"})
 
-        # Validate assignees are from project
-        if attrs.get("assignee_ids", []):
-            attrs["assignee_ids"] = ProjectMember.objects.filter(
-                project_id=self.context["project_id"],
-                role__gte=15,
-                is_active=True,
-                member_id__in=attrs["assignee_ids"],
-            ).values_list("member_id", flat=True)
+        # Count the selection before membership filtering so an invalid extra selection cannot be silently dropped.
+        if "assignee_ids" in attrs:
+            selected = attrs["assignee_ids"]
+            attrs["assignee_ids"] = (
+                list(
+                    ProjectMember.objects.filter(
+                        project_id=self.context["project_id"],
+                        role__gte=15,
+                        is_active=True,
+                        member_id__in=selected,
+                    ).values_list("member_id", flat=True)
+                )
+                if len(selected) == 1
+                else []
+            )
 
         # Validate labels are from project
         if attrs.get("label_ids"):
@@ -204,6 +212,7 @@ class IssueCreateSerializer(BaseSerializer):
         ):
             raise serializers.ValidationError("Estimate point is not valid please pass a valid estimate_point_id")
 
+        validate_issue_requirements(attrs, self.instance, assignee_field="assignee_ids")
         return attrs
 
     def create(self, validated_data):
@@ -283,7 +292,10 @@ class IssueCreateSerializer(BaseSerializer):
 
         return issue
 
+    @transaction.atomic
     def update(self, instance, validated_data):
+        instance = Issue.objects.select_for_update().get(pk=instance.pk)
+        validate_issue_requirements(validated_data, instance, assignee_field="assignee_ids")
         assignees = validated_data.pop("assignee_ids", None)
         labels = validated_data.pop("label_ids", None)
 
@@ -949,6 +961,7 @@ class IssueDetailSerializer(IssueSerializer):
     class Meta(IssueSerializer.Meta):
         fields = IssueSerializer.Meta.fields + [
             "description_html",
+            "acceptance_criteria",
             "is_subscribed",
             "is_intake",
         ]

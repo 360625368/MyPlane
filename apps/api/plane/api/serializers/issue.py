@@ -5,7 +5,7 @@
 # Django imports
 from django.utils import timezone
 from lxml import html
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 
 #  Third party imports
 from rest_framework import serializers
@@ -27,6 +27,7 @@ from plane.db.models import (
     User,
     EstimatePoint,
 )
+from plane.utils.issue_requirements import validate_issue_requirements
 from plane.utils.content_validator import (
     validate_html_content,
     validate_binary_data,
@@ -179,6 +180,7 @@ class IssueSerializer(BaseSerializer):
         ):
             raise serializers.ValidationError("Estimate point is not valid please pass a valid estimate_point_id")
 
+        validate_issue_requirements(data, self.instance)
         return data
 
     def create(self, validated_data):
@@ -264,7 +266,10 @@ class IssueSerializer(BaseSerializer):
 
         return issue
 
+    @transaction.atomic
     def update(self, instance, validated_data):
+        instance = Issue.objects.select_for_update().get(pk=instance.pk)
+        validate_issue_requirements(validated_data, instance, assignee_field="assignees")
         assignees = validated_data.pop("assignees", None)
         labels = validated_data.pop("labels", None)
 

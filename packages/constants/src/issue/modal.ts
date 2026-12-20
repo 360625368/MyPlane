@@ -12,6 +12,7 @@ export const DEFAULT_WORK_ITEM_FORM_VALUES: Partial<TIssue> = {
   type_id: null,
   name: "",
   description_html: "",
+  acceptance_criteria: "",
   estimate_point: null,
   state_id: "",
   parent_id: null,

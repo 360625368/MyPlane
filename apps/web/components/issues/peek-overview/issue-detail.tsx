@@ -135,10 +135,10 @@ export const PeekOverviewIssueDetails = observer(function PeekOverviewIssueDetai
           initialValue={issueDescription}
           key={issue.id}
           onSubmit={async (value, isMigrationUpdate) => {
+            if (isMigrationUpdate) return;
             if (!issue.id || !issue.project_id) return;
             await issueOperations.update(workspaceSlug, issue.project_id, issue.id, {
               description_html: value.description_html,
-              ...(isMigrationUpdate ? { skip_activity: "true" } : {}),
             });
           }}
           setIsSubmitting={(value) => setIsSubmitting(value)}

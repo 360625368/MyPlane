@@ -9,7 +9,7 @@ import pytest
 from rest_framework import status
 
 from plane.celery import app as celery_app
-from plane.db.models import Intake, IntakeIssue, Issue, IssueActivity, Project, ProjectMember, State
+from plane.db.models import Intake, IntakeIssue, Issue, IssueActivity, IssueAssignee, Project, ProjectMember, State
 
 
 @pytest.fixture(autouse=True)
@@ -34,7 +34,14 @@ def intake_issue(db, workspace, create_user):
         name="Triage", color="#000000", group="triage", default=True, project=project, workspace=workspace
     )
     intake = Intake.objects.create(name="Intake", project=project, workspace=workspace, is_default=True)
-    issue = Issue.objects.create(name="Intake Issue", project=project, workspace=workspace, created_by=create_user)
+    issue = Issue.objects.create(
+        name="Intake Issue",
+        project=project,
+        workspace=workspace,
+        created_by=create_user,
+        acceptance_criteria="更新后可在收件箱读取工作项。",
+    )
+    IssueAssignee.objects.create(issue=issue, assignee=create_user, project=project, workspace=workspace)
     IntakeIssue.objects.create(intake=intake, issue=issue, project=project, workspace=workspace)
     return issue
 

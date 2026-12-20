@@ -88,6 +88,7 @@ type IssueRelation = {
 };
 
 export type TIssue = TBaseIssue & {
+  acceptance_criteria?: string;
   description_html?: string;
   is_subscribed?: boolean;
   parent?: Partial<TBaseIssue>;
