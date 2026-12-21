@@ -12,7 +12,7 @@ test("handles WeCom group callbacks and replies in the original group", async (t
   t.after(() => rm(directory, { force: true, recursive: true }));
   const sdk = join(directory, "node_modules", "@wecom", "aibot-node-sdk");
   await mkdir(sdk, { recursive: true });
-  await writeFile(join(directory, "config.json"), JSON.stringify({ branch: "jt/develop" }));
+  await writeFile(join(directory, "config.json"), JSON.stringify({ cwd: directory, branch: "jt/develop" }));
   await writeFile(join(sdk, "index.js"), `
     const { EventEmitter } = require("node:events");
     exports.WSClient = class extends EventEmitter {
@@ -25,6 +25,9 @@ test("handles WeCom group callbacks and replies in the original group", async (t
           ["newMember", "guest", "/状态"],
           ["reset", "member", "@Plane /新会话"],
           ["fallback", "member", "@Plane"],
+          ["firstTask", "owner", "@Plane 检查项目"],
+          ["secondTask", "guest", "@Plane 修改项目"],
+          ["busyReset", "guest", "@Plane /新会话"],
         ]) {
           this.emit("message", {
             headers: { req_id: id },
@@ -49,7 +52,8 @@ test("handles WeCom group callbacks and replies in the original group", async (t
   assert.match(replies.status, /空闲/);
   assert.match(replies.production, /在私聊中/);
   assert.match(replies.newMember, /空闲/);
-  assert.match(replies.reset, /已开启新会话/);
+  assert.match(replies.reset, /已重置共享会话.*对所有成员生效/);
   assert.match(replies.group1, /我在/);
-  assert.equal(Object.keys(replies).length, 6);
+  assert.match(replies.secondTask, /未排队.*重新发送/);
+  assert.match(replies.busyReset, /正在处理任务.*再重置共享会话/);
 });

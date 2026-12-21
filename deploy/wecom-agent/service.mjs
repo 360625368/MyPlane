@@ -5,14 +5,14 @@ import { resolve } from "node:path";
 import { taskRoute } from "./access.mjs";
 import { deployProduction } from "./deploy.mjs";
 import { readTaskMessage, saveTaskImages } from "./media.mjs";
-import { openSessions } from "./sessions.mjs";
+import { openSharedSession } from "./sessions.mjs";
 import { createTaskReply, sendReplyParts, splitReply } from "./stream.mjs";
 import { formatUsage } from "./usage.mjs";
 import { develop } from "./worker.mjs";
 
 const directory = resolve(process.argv[2]);
 const config = JSON.parse(readFileSync(resolve(directory, "config.json"), "utf8"));
-const sessions = openSessions(resolve(directory, "sessions"));
+const sharedSession = openSharedSession(resolve(directory, "sessions"));
 const stop = new AbortController();
 const seen = new Set();
 const require = createRequire(resolve(directory, "package.json"));
@@ -91,22 +91,22 @@ async function receive({ headers, body }) {
     return;
   }
   if (command === "/新会话") {
-    if (activeReply?.memberKey === route.memberKey) {
-      await respond("你还有任务运行中，请等任务结束再开启新会话。");
+    if (activeReply) {
+      await respond("机器人正在处理任务。请等任务结束后再重置共享会话。");
       return;
     }
-    sessions.clear(route.memberKey);
+    sharedSession.clear();
     lastResults.delete(route.key);
-    await respond("已开启新会话。下一条开发需求将从新的上下文开始。");
+    await respond("已重置共享会话。下一条开发需求将从空白上下文开始，对所有成员生效。");
     return;
   }
   if (activeReply) {
-    await respond("我正在处理另一项任务。当前任务结束后，请再发这条需求。");
+    await respond("我正在处理另一项任务。这条需求未排队，请等当前任务结束后重新发送。");
     return;
   }
 
   const taskReply = createTaskReply(client, { headers }, route.chat, config.branch);
-  activeReply = { key: route.key, memberKey: route.memberKey, reply: taskReply };
+  activeReply = { key: route.key, reply: taskReply };
   let lastResult;
   let usage;
   let modelStarted = false;
@@ -123,12 +123,13 @@ async function receive({ headers, body }) {
       })
       : await saveTaskImages(images, client.downloadFile.bind(client), (imagePaths) => develop({
           ...config,
-          task: route.privateChat ? task : "本轮来自企微群聊，回复对群成员可见。\n\n" + task,
+          task: "当前 Codex 会话由所有企微成员共用。本轮来自" + (route.privateChat ? "私聊" : "群聊，回复对群成员可见") +
+            "。只使用完成当前需求所需的项目上下文，避免在回复中披露之前的私聊原文或个人信息。\n\n" + task,
           imagePaths,
-          sessionId: sessions.get(route.memberKey, [route.key, route.privateKey]),
+          sessionId: sharedSession.get(),
           onSession(id) {
             try {
-              sessions.set(route.memberKey, id);
+              sharedSession.set(id);
             } catch {
               sessionSaveFailed = true;
               console.error("无法记录企微 Codex 会话");

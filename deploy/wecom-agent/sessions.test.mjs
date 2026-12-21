@@ -3,35 +3,23 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { openSessions } from "./sessions.mjs";
+import { openSharedSession } from "./sessions.mjs";
 import { develop } from "./worker.mjs";
 
 const id = "01a24571-1dd3-76c1-a5d7-8cfa2b2d5376";
 
-test("keeps a mapping after restart and resets only the caller's context", async (t) => {
+test("starts a shared context independently of legacy records and keeps it across restarts", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "wecom-sessions-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const sessions = openSessions(directory);
-  sessions.set("group-1/member-1", id);
-  sessions.set("group-1/member-2", id);
-  const restarted = openSessions(directory);
-  assert.equal(restarted.get("group-1/member-1"), id);
-  assert.equal(restarted.get("group-2/member-1"), undefined);
-  restarted.clear("group-1/member-1");
-  assert.equal(restarted.get("group-1/member-1"), undefined);
-  assert.equal(restarted.get("group-1/member-2"), id);
-});
-
-test("adopts an old conversation once and does not recover it after a reset", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "wecom-sessions-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const sessions = openSessions(directory);
-  sessions.set("old-private", id);
-  assert.equal(sessions.get("member", ["old-group", "old-private"]), id);
-  assert.equal(openSessions(directory).get("member"), id);
-  sessions.clear("member");
-  assert.equal(openSessions(directory).get("member", ["old-private"]), undefined);
-  assert.equal(sessions.get("old-private"), id);
+  await writeFile(join(directory, "old-member-record"), id);
+  const session = openSharedSession(directory);
+  assert.equal(session.get(), undefined);
+  session.set(id);
+  const restarted = openSharedSession(directory);
+  assert.equal(restarted.get(), id);
+  restarted.clear();
+  assert.equal(session.get(), undefined);
+  assert.equal(openSharedSession(directory).get(), undefined);
 });
 
 test("stores the new Codex session ID and resumes by exact ID with new attachments", async (t) => {
