@@ -134,3 +134,25 @@ test("refuses to publish when the production branch has diverged", async (t) => 
   assert.equal(git(cwd, "rev-parse", "feat-wiki"), pending);
   assert.equal(git(origin, "rev-parse", "feat-wiki"), latest);
 });
+
+test("reports the upload failure without exposing the raw SSH log", async (t) => {
+  const input = await fixture(t);
+  const { cwd } = input;
+  const logPath = join(cwd, "..", "deployment.log");
+  await writeFile(join(cwd, "deploy-production.sh"), [
+    "#!/bin/bash",
+    "echo 'Uploading release bundle (attempt 5/5, 120/240 bytes already received).'",
+    "echo 'Connection to private.example closed by remote host.' >&2",
+    "echo 'Release bundle upload failed after 5 attempts.' >&2",
+    "exit 1",
+    "",
+  ].join("\n"));
+  git(cwd, "commit", "-am", "Simulate interrupted upload");
+
+  await assert.rejects(deployProduction({ ...input, logPath }), (error) => {
+    assert.match(error.message, /失败阶段：打包或上传镜像。原因：SSH 上传中断，续传重试已用完/);
+    assert.doesNotMatch(error.message, /private\.example/);
+    return true;
+  });
+  assert.equal(git(cwd, "branch", "--show-current"), "jt/develop");
+});
