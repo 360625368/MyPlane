@@ -1597,8 +1597,9 @@ class IssueCommentListCreateAPIEndpoint(BaseAPIView):
 
             issue_activity.delay(
                 type="comment.activity.created",
-                requested_data=json.dumps(serializer.data, cls=DjangoJSONEncoder),
-                actor_id=str(issue_comment.created_by_id),
+                notification=True,
+                requested_data=json.dumps(IssueCommentSerializer(issue_comment).data, cls=DjangoJSONEncoder),
+                actor_id=str(request.user.id),
                 issue_id=str(self.kwargs.get("issue_id")),
                 project_id=str(self.kwargs.get("project_id")),
                 current_instance=None,
@@ -1732,7 +1733,6 @@ class IssueCommentDetailAPIEndpoint(BaseAPIView):
                 {"error": "You are not allowed to edit this comment"},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        requested_data = json.dumps(self.request.data, cls=DjangoJSONEncoder)
         current_instance = json.dumps(IssueCommentSerializer(issue_comment).data, cls=DjangoJSONEncoder)
 
         # Validation check if the issue already exists
@@ -1759,7 +1759,8 @@ class IssueCommentDetailAPIEndpoint(BaseAPIView):
             serializer.save()
             issue_activity.delay(
                 type="comment.activity.updated",
-                requested_data=requested_data,
+                notification=True,
+                requested_data=json.dumps(serializer.data, cls=DjangoJSONEncoder),
                 actor_id=str(request.user.id),
                 issue_id=str(issue_id),
                 project_id=str(project_id),

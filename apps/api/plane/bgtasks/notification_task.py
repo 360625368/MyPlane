@@ -316,7 +316,7 @@ def notifications(
                 else:
                     sender = "in_app:issue_activities:subscribed"
 
-                preference = UserNotificationPreference.objects.get(user_id=subscriber)
+                preference = UserNotificationPreference.objects.filter(user_id=subscriber).first()
 
                 for issue_activity in issue_activities_created:
                     # If activity done in blocking then blocked by email should not go
@@ -329,7 +329,10 @@ def notifications(
 
                     # Check if the value should be sent or not
                     send_email = False
-                    if issue_activity.get("field") == "state" and preference.state_change:
+                    # Bots can receive in-app notifications without email preferences.
+                    if preference is None:
+                        send_email = False
+                    elif issue_activity.get("field") == "state" and preference.state_change:
                         send_email = True
                     elif (
                         issue_activity.get("field") == "state"
@@ -464,7 +467,7 @@ def notifications(
 
             for mention_id in comment_mentions:
                 if mention_id != actor_id:
-                    preference = UserNotificationPreference.objects.get(user_id=mention_id)
+                    preference = UserNotificationPreference.objects.filter(user_id=mention_id).first()
                     for issue_activity in issue_activities_created:
                         notification = create_mention_notification(
                             project=project,
@@ -477,7 +480,7 @@ def notifications(
                         )
 
                         # check for email notifications
-                        if preference.mention:
+                        if preference and preference.mention:
                             bulk_email_logs.append(
                                 EmailNotificationLog(
                                     triggered_by_id=actor_id,
@@ -521,7 +524,7 @@ def notifications(
 
             for mention_id in new_mentions:
                 if mention_id != actor_id:
-                    preference = UserNotificationPreference.objects.get(user_id=mention_id)
+                    preference = UserNotificationPreference.objects.filter(user_id=mention_id).first()
                     if (
                         last_activity is not None
                         and last_activity.field == "description"
@@ -569,7 +572,7 @@ def notifications(
                                 },
                             )
                         )
-                        if preference.mention:
+                        if preference and preference.mention:
                             bulk_email_logs.append(
                                 EmailNotificationLog(
                                     triggered_by_id=actor_id,
@@ -618,7 +621,7 @@ def notifications(
                                 issue_id=issue_id,
                                 activity=issue_activity,
                             )
-                            if preference.mention:
+                            if preference and preference.mention:
                                 bulk_email_logs.append(
                                     EmailNotificationLog(
                                         triggered_by_id=actor_id,
