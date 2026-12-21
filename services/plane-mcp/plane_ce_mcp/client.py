@@ -37,12 +37,15 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
+        mode = os.getenv("PLANE_MCP_AUTH_MODE", "shared")
+        if mode not in {"shared", "per_user", "oauth"}:
+            raise ValueError("Invalid PLANE_MCP_AUTH_MODE")
         return cls(
             os.environ["PLANE_BASE_URL"].rstrip("/"),
             os.environ["PLANE_WORKSPACE_SLUG"],
             os.getenv("PLANE_API_KEY", ""),
             os.getenv("PLANE_MCP_READ_ONLY", "false").lower() == "true",
-            os.getenv("PLANE_MCP_AUTH_MODE", "shared") == "per_user",
+            mode != "shared",
         )
 
 

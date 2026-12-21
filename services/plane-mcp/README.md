@@ -46,7 +46,7 @@ Plane 地址是实例根地址（如 http://localhost:8000 或 https://plane.exa
 PLANE_BASE_URL=https://plane.cashstory.cloud
 ```
 
-HTTP 支持两种鉴权模式。线上使用 `PLANE_MCP_AUTH_MODE=per_user`，按每个连接者的个人 Plane Token 执行操作，参见下方「多用户 HTTP 接入」。
+HTTP 支持 shared、per_user 和 oauth 三种鉴权模式。线上使用 `PLANE_MCP_AUTH_MODE=per_user`，按每个连接者的个人 Plane Token 执行操作，参见下方「多用户 HTTP 接入」。
 
 以下为 `PLANE_MCP_AUTH_MODE=shared` 的共享账号部署方式，该模式使用独立 Bearer 连接密钥，所有连接共用配置的 Plane 身份和工作空间。
 
@@ -155,6 +155,24 @@ uv run ruff format --check plane_ce_mcp tests
 测试使用模拟 Plane HTTP API，包含真实 MCP 初始化/工具发现/调用、路由映射、分页、写入、删除确认、只读模式、错误脱敏和 HTTP 鉴权。上线后先调用 current_user 和 list_resources(resource="project") 验证真实实例。
 
 参考：[官方 Plane MCP](https://github.com/makeplane/plane-mcp-server)、[MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)。
+
+## OAuth HTTP 接入
+
+选择 `PLANE_MCP_AUTH_MODE=oauth` 后，MCP 作为资源服务器，登录、授权码 + PKCE、客户端注册和令牌刷新由外部 OAuth 授权服务器负责。客户端需要支持 MCP OAuth 发现。保留工作区、Plane 地址和 Host/Origin 允许列表配置。此模式不接受个人 Token 直连，也不会回退到共享账号。
+
+| 环境变量 | 配置 |
+| --- | --- |
+| PLANE_MCP_OAUTH_RESOURCE | 对外完整地址，例如 `https://plane.example.org/mcp` |
+| PLANE_MCP_OAUTH_ISSUER | 授权服务器公开的 HTTPS issuer，与令牌 iss 完全一致 |
+| PLANE_MCP_OAUTH_INTROSPECTION_URL | 授权服务器 RFC 7662 HTTPS 内省端点 |
+| PLANE_MCP_OAUTH_CLIENT_ID、PLANE_MCP_OAUTH_CLIENT_SECRET | MCP 服务端用于内省的 HTTP Basic 客户端身份，与登录客户端分开 |
+| PLANE_MCP_OAUTH_SUBJECT_KEYS | JSON 对象，键为该 issuer 下稳定的用户 sub，值为对应用户的 Plane 个人 API Token |
+
+通过部署环境的密钥管理注入敏感配置，不提交到仓库。只绑定已核实的用户，避免共用账号。修改映射后重启 MCP，撤销权限时同时吊销相应令牌。
+
+1. 授权服务器需提供 OAuth 或 OIDC 元数据，支持目标资源和 `mcp` scope。为 MCP 客户端注册准确的回调地址。配置内省客户端仅接受此资源的访问令牌，拒绝刷新令牌。成功响应必须包含 active=true、iss、sub、aud、整数秒 exp 和空格分隔的 scope。aud 必须包含完整资源地址，token_type 如返回应为 Bearer。
+2. HTTPS 代理原样转发 `/mcp` 和公开的 `/.well-known/oauth-protected-resource/mcp` 到 MCP 服务，保留 Authorization 和 WWW-Authenticate 头。不要记录认证头和内省请求体。
+3. 使用客户端连接资源地址，不填写个人 Token。完成浏览器授权后调用 `current_user` 核对身份。每个请求都会重新内省。无效令牌返回 401，缺少范围或绑定返回 403，内省失败返回 503。
 
 ## 多用户 HTTP 接入
 

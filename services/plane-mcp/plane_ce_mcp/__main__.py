@@ -8,6 +8,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .client import PlaneClient, Settings, request_api_key
+from .oauth import OAuthAuth
 from .server import create_server
 
 
@@ -92,16 +93,18 @@ def main() -> None:
     try:
         settings = Settings.from_env()
         if settings.per_user and args.transport != "http":
-            raise ValueError("per_user authentication requires HTTP transport")
+            raise ValueError("Per-user authentication requires HTTP transport")
         server = create_server(PlaneClient(settings))
         if args.transport == "stdio":
             server.run(transport="stdio")
         else:
-            app = (
-                PersonalTokenAuth(server.streamable_http_app(), settings)
-                if settings.per_user
-                else BearerAuth(server.streamable_http_app(), os.getenv("PLANE_MCP_HTTP_TOKEN", ""))
-            )
+            app = server.streamable_http_app()
+            if os.getenv("PLANE_MCP_AUTH_MODE") == "oauth":
+                app = OAuthAuth(app)
+            elif settings.per_user:
+                app = PersonalTokenAuth(app, settings)
+            else:
+                app = BearerAuth(app, os.getenv("PLANE_MCP_HTTP_TOKEN", ""))
             uvicorn.run(app, host=args.host, port=args.port)
     except (KeyError, ValueError) as exc:
         parser.error(str(exc))
