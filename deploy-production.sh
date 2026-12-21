@@ -27,7 +27,8 @@ ADMIN_PORT=3011
 API_PORT=3012
 
 if [[ "${1:-}" != "--remote" ]]; then
-  ssh_args=(-o BatchMode=yes -o StrictHostKeyChecking=yes -p "$DEPLOY_SSH_PORT")
+  ssh_args=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15
+    -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -p "$DEPLOY_SSH_PORT")
   if [[ -n "$DEPLOY_SSH_INTERFACE" ]]; then
     ssh_args+=(-B "$DEPLOY_SSH_INTERFACE")
   fi
@@ -45,6 +46,8 @@ if [[ "${1:-}" != "--remote" ]]; then
   fi
 
   target="${DEPLOY_USER}@${DEPLOY_HOST}"
+  ssh_release() { ssh "${ssh_args[@]}" "$target" "$@"; }
+  source "$script_dir/deploy/wecom-agent/upload-bundle.sh"
   printf -v check_ref 'git ls-remote --exit-code https://github.com/360625368/MyPlane.git %q' "refs/heads/$DEPLOY_BRANCH"
   ssh "${ssh_args[@]}" "$target" "$check_ref" |
     awk -v commit="$release_commit" '$1 == commit { found = 1 } END { exit !found }' || {
@@ -83,8 +86,7 @@ IMAGES
   remote_bundle=$(ssh "${ssh_args[@]}" "$target" 'mktemp /var/tmp/plane-release.XXXXXXXX')
   printf -v cleanup_command 'rm -f -- %q' "$remote_bundle"
   trap 'ssh "${ssh_args[@]}" "$target" "$cleanup_command" </dev/null || true; rm -rf "$bundle_dir"' EXIT
-  printf -v upload_command 'cat > %q' "$remote_bundle"
-  ssh "${ssh_args[@]}" "$target" "$upload_command" < "$bundle"
+  upload_release_bundle "$bundle" "$remote_bundle"
   printf -v remote_command 'DEPLOY_HOST=%q DEPLOY_DIR=%q DEPLOY_BRANCH=%q DEPLOY_BUNDLE=%q DEPLOY_CHECKSUM=%q DEPLOY_COMMIT=%q bash -s -- --remote' \
     "$DEPLOY_HOST" "$DEPLOY_DIR" "$DEPLOY_BRANCH" "$remote_bundle" "$checksum" "$release_commit"
   ssh "${ssh_args[@]}" "$target" "$remote_command" < "$bundle_dir/source/deploy-production.sh"
