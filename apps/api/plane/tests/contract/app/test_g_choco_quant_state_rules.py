@@ -58,7 +58,16 @@ def test_g_choco_quant_workflow_permissions(workspace, create_user, token_api):
         assert MESSAGES["self_acceptance_forbidden"] in str(denied.data["error"])
         issue.refresh_from_db()
         assert issue.state_id == initial.id
-    assert client_for(receiver).patch(url, target, format="json").status_code in (200, 204)
+    # Even workspace admins cannot accept their own delivery.
+    IssueAssignee.objects.filter(issue=issue).update(assignee=owner)
+    denied = reviewer.patch(url, target, format="json")
+    assert denied.status_code == 400
+    assert str(denied.data["error"][0]) == "Accepted 要由接收方确认，负责人不能自己验收。"
+    issue.refresh_from_db()
+    assert issue.state_id == initial.id
+    IssueAssignee.objects.filter(issue=issue).update(assignee=lead)
+    member = client_for(receiver)
+    assert member.patch(url, target, format="json").status_code in (200, 204)
     issue.refresh_from_db()
     assert issue.state_id == accepted.id
     assert author.patch(url, {"name": "Already accepted", **target}, format="json").status_code in (200, 204)
@@ -70,9 +79,10 @@ def test_g_choco_quant_workflow_permissions(workspace, create_user, token_api):
         ("patch", state_url, {"name": "Changed"}),
         ("delete", state_url, None),
     ):
-        response = getattr(author, method)(path, data, format="json")
-        assert response.status_code == 403, response.data
-        assert str(response.data["error"]) == STATE_CONFIGURATION_MESSAGE
+        for client in (author, member):
+            response = getattr(client, method)(path, data, format="json")
+            assert response.status_code == 403, response.data
+            assert str(response.data["error"]) == STATE_CONFIGURATION_MESSAGE
     initial.refresh_from_db()
     assert initial.name == "Built"
     assert reviewer.patch(state_url, {"name": "Temporary name"}, format="json").status_code == 200
