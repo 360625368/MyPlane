@@ -16,6 +16,7 @@ class WeComIntegration(BaseModel):
     notify_created = models.BooleanField(default=False)
     notify_updated = models.BooleanField(default=False)
     notify_deleted = models.BooleanField(default=False)
+    notify_comment = models.BooleanField(default=False)
 
 
 class WeComMemberBinding(BaseModel):

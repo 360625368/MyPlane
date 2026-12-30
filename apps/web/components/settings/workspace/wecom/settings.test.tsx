@@ -48,6 +48,7 @@ const config = {
   notify_created: false,
   notify_updated: false,
   notify_deleted: false,
+  notify_comment: false,
   has_secret: true,
 };
 
@@ -86,6 +87,7 @@ it("keeps an existing secret when the password field is blank", async () => {
     notify_created: false,
     notify_updated: false,
     notify_deleted: false,
+    notify_comment: false,
     corp_secret: "",
   });
   expect(await screen.findByText("workspace_wecom.saved")).not.toBeNull();
@@ -127,14 +129,20 @@ it("shows the workspace settings header", async () => {
 });
 
 it("saves only the selected work item notification events", async () => {
-  save.mockResolvedValue({ ...config, notify_created: true });
+  save.mockResolvedValue({ ...config, notify_created: true, notify_comment: true });
   render(<Page />);
   await screen.findByRole("textbox", { name: "Alice" });
   const user = userEvent.setup();
   await user.click(screen.getByRole("checkbox", { name: "workspace_wecom.notify_created" }));
+  await user.click(screen.getByRole("checkbox", { name: "workspace_wecom.notify_comment" }));
   await user.click(screen.getAllByRole("button", { name: "workspace_wecom.save" })[0]);
   expect(save).toHaveBeenCalledWith(
     "team",
-    expect.objectContaining({ notify_created: true, notify_updated: false, notify_deleted: false })
+    expect.objectContaining({
+      notify_created: true,
+      notify_updated: false,
+      notify_deleted: false,
+      notify_comment: true,
+    })
   );
 });

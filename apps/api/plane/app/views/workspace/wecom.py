@@ -21,6 +21,7 @@ class ConfigSerializer(serializers.Serializer):
     notify_created = serializers.BooleanField(required=False)
     notify_updated = serializers.BooleanField(required=False)
     notify_deleted = serializers.BooleanField(required=False)
+    notify_comment = serializers.BooleanField(required=False)
 
 
 class BindingSerializer(serializers.Serializer):
@@ -49,6 +50,7 @@ def _config_data(config):
             "notify_created": False,
             "notify_updated": False,
             "notify_deleted": False,
+            "notify_comment": False,
         }
     return {
         "corp_id": config.corp_id,
@@ -57,6 +59,7 @@ def _config_data(config):
         "notify_created": config.notify_created,
         "notify_updated": config.notify_updated,
         "notify_deleted": config.notify_deleted,
+        "notify_comment": config.notify_comment,
         "has_secret": bool(config.secret_encrypted),
     }
 

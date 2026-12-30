@@ -13,6 +13,7 @@ export type TWeComConfig = {
   notify_created: boolean;
   notify_updated: boolean;
   notify_deleted: boolean;
+  notify_comment: boolean;
   has_secret: boolean;
 };
 export type TWeComMember = { id: string; name: string; avatar_url?: string | null; wecom_user_id: string };

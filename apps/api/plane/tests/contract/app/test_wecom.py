@@ -175,7 +175,7 @@ def test_provider_rejections_do_not_report_success(setup, monkeypatch):
 def test_work_item_events_are_opt_in_and_saved_independently(setup):
     client, workspace, _, url = setup
     result = save(client, url)
-    for field in ("notify_created", "notify_updated", "notify_deleted"):
+    for field in ("notify_created", "notify_updated", "notify_deleted", "notify_comment"):
         assert result.data[field] is False
     assert save(client, url, notify_created=True, notify_deleted=True).status_code == 200
     config = WeComIntegration.objects.get(workspace=workspace)
@@ -343,3 +343,58 @@ def test_provider_migration_clears_old_credentials_and_bindings(setup):
     assert not config.enabled and not config.secret_encrypted and not config.corp_id and not config.agent_id
     assert config.notify_created
     assert not WeComMemberBinding.objects.exists()
+
+
+@pytest.mark.contract
+@pytest.mark.django_db
+def test_comment_mentions_notify_only_new_recipients(setup, mocker):
+    import json
+
+    from plane.bgtasks.issue_activities_task import issue_activity
+    from plane.bgtasks.wecom_notifications import deliver_work_item_notification
+    from plane.db.models import Issue, IssueAssignee, IssueComment, Project, ProjectMember
+
+    client, workspace, actor, url = setup
+    save(client, url)
+    project = Project.objects.create(workspace=workspace, name="Test", identifier="TEST")
+    issue = Issue.objects.create(project=project, workspace=workspace, name="Task")
+    comment = IssueComment.objects.create(issue=issue, project=project, workspace=workspace, actor=actor)
+    first, second, assignee = member(workspace), member(workspace), member(workspace)
+    config = WeComIntegration.objects.get(workspace=workspace)
+    for user in (actor, first, second, assignee):
+        ProjectMember.objects.create(project=project, workspace=workspace, member=user, role=15)
+        WeComMemberBinding.objects.create(integration=config, member=user, wecom_user_id=str(user.id))
+    IssueAssignee.objects.create(project=project, workspace=workspace, issue=issue, assignee=assignee)
+    queued = mocker.patch.object(deliver_work_item_notification, "delay")
+    send = mocker.patch("plane.bgtasks.wecom_notifications.send_member_message")
+
+    def post(users, old=None):
+        html = "请确认" + "".join(
+            f'<mention-component entity_name="user_mention" entity_identifier="{user.id}"></mention-component>'
+            for user in users
+        )
+        data = json.dumps({"id": str(comment.id), "comment_html": html})
+        issue_activity(
+            type="comment.activity.created" if old is None else "comment.activity.updated",
+            requested_data=data, current_instance=old, issue_id=str(issue.id), project_id=str(project.id),
+            actor_id=str(actor.id), epoch=1, notification=False,
+        )
+        return data
+
+    post([first])
+    queued.assert_not_called()
+    assert save(client, url, notify_comment=True).data["notify_comment"] is True
+    old = post([actor, first, first])
+    queued.assert_called_once()
+    args = queued.call_args.args
+    assert args[3] == [str(first.id)]
+    assert "请确认" in args[4] and "评论内容" in args[4]
+    deliver_work_item_notification(*args)
+    send.assert_called_once()
+    assert send.call_args.args[1].member_id == first.id
+    queued.reset_mock()
+    post([first], old)
+    queued.assert_not_called()
+    post([first, second], old)
+    queued.assert_called_once()
+    assert queued.call_args.args[3] == [str(second.id)]

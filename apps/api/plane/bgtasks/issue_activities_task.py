@@ -1634,6 +1634,7 @@ def issue_activity(
             queue_work_item_notification(
                 type, issue_id, project_id, actor_id,
                 [activity.field for activity in issue_activities_created if activity.field],
+                activity=issue_activities_created[0] if issue_activities_created else None,
             )
         except Exception as exc:
             log_exception(exc)

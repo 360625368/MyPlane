@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router";
 import { observer } from "mobx-react";
-import { AddOutline, EditOutline, DeleteOutline, InfoOutline } from "@makeplane/propel/icons";
+import { AddOutline, EditOutline, DeleteOutline, ChatOutline, InfoOutline } from "@makeplane/propel/icons";
 import { Avatar } from "@makeplane/propel/components/avatar";
 import { getFileURL } from "@plane/utils";
 import { Button } from "@makeplane/propel/components/button";
@@ -144,6 +144,7 @@ function WeComSettings({ slug }: { slug: string }) {
                     notify_created: config.notify_created,
                     notify_updated: config.notify_updated,
                     notify_deleted: config.notify_deleted,
+                    notify_comment: config.notify_comment,
                     corp_secret: secret,
                   });
                   setConfig(saved);
@@ -196,12 +197,13 @@ function WeComSettings({ slug }: { slug: string }) {
                     </h4>
                     <p className="text-body-xs-regular text-tertiary">{t("workspace_wecom.notifications_hint")}</p>
                   </div>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
                     {(
                       [
                         { key: "notify_created", icon: AddOutline },
                         { key: "notify_updated", icon: EditOutline },
                         { key: "notify_deleted", icon: DeleteOutline },
+                        { key: "notify_comment", icon: ChatOutline },
                       ] as const
                     ).map(({ key, icon: EventIcon }) => (
                       <label
