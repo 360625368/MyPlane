@@ -156,6 +156,13 @@ uv run ruff format --check plane_ce_mcp tests
 
 参考：[官方 Plane MCP](https://github.com/makeplane/plane-mcp-server)、[MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)。
 
+## 固定 URL 客户端鉴权
+
+在 `per_user` 和 `shared` 模式下，无法设置请求头的客户端可使用
+`https://plane.example.org/mcp?token=<URL 编码后的令牌>`。前者使用个人 Plane Token，后者使用 MCP 共享连接令牌。只填写令牌本身，不加 Bearer 前缀。GET、POST 和 DELETE 请求均可使用同一个地址，每次请求独立验证。空值、重复 token 或同时传 Authorization 会返回 400。OAuth 模式仍要求 Authorization 请求头。
+
+优先使用请求头。URL 可能出现在客户端历史、代理日志和监控记录中。仅通过 HTTPS 使用此方式，先配置代理及监控隐藏查询字符串，禁止缓存 /mcp 响应，不要分享完整链接。服务已关闭 Uvicorn 访问日志，并在进入 MCP 工具层前移除 token 参数。GET 用于 MCP 流连接，工具调用仍通过 POST 发送。
+
 ## OAuth HTTP 接入
 
 选择 `PLANE_MCP_AUTH_MODE=oauth` 后，MCP 作为资源服务器，登录、授权码 + PKCE、客户端注册和令牌刷新由外部 OAuth 授权服务器负责。客户端需要支持 MCP OAuth 发现。保留工作区、Plane 地址和 Host/Origin 允许列表配置。此模式不接受个人 Token 直连，也不会回退到共享账号。

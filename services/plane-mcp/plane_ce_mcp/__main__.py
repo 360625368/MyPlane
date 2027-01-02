@@ -1,6 +1,8 @@
 import argparse
 import hmac
 import os
+import re
+from urllib.parse import unquote_plus
 
 import httpx
 import uvicorn
@@ -10,6 +12,49 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from .client import PlaneClient, Settings, request_api_key
 from .oauth import OAuthAuth
 from .server import create_server
+
+
+class QueryTokenAuth:
+    """Adapt fixed MCP URLs to the existing non-OAuth bearer validators."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] != "/mcp":
+            await self.app(scope, receive, send)
+            return
+        tokens = []
+        remaining = []
+        for pair in scope.get("query_string", b"").split(b"&"):
+            name, _, value = pair.partition(b"=")
+            if unquote_plus(name.decode("latin1")) == "token":
+                tokens.append(unquote_plus(value.decode("latin1")))
+            else:
+                remaining.append(pair)
+        if not tokens:
+            await self.app(scope, receive, send)
+            return
+        headers = scope.get("headers", [])
+        if (
+            scope["method"] not in {"GET", "POST", "DELETE"}
+            or len(tokens) != 1
+            or any(key.lower() == b"authorization" for key, _ in headers)
+            or not re.fullmatch(r"[!-~]+", tokens[0])
+        ):
+            await JSONResponse({"error": "Invalid authentication parameters"}, 400)(
+                scope, receive, send
+            )
+            return
+        clean = dict(scope, query_string=b"&".join(remaining))
+        clean["headers"] = [*headers, (b"authorization", b"Bearer " + tokens[0].encode("ascii"))]
+
+        async def no_store(message):
+            if message["type"] == "http.response.start":
+                message.setdefault("headers", []).append((b"cache-control", b"private, no-store"))
+            await send(message)
+
+        await self.app(clean, receive, no_store)
 
 
 class BearerAuth:
@@ -102,10 +147,10 @@ def main() -> None:
             if os.getenv("PLANE_MCP_AUTH_MODE") == "oauth":
                 app = OAuthAuth(app)
             elif settings.per_user:
-                app = PersonalTokenAuth(app, settings)
+                app = QueryTokenAuth(PersonalTokenAuth(app, settings))
             else:
-                app = BearerAuth(app, os.getenv("PLANE_MCP_HTTP_TOKEN", ""))
-            uvicorn.run(app, host=args.host, port=args.port)
+                app = QueryTokenAuth(BearerAuth(app, os.getenv("PLANE_MCP_HTTP_TOKEN", "")))
+            uvicorn.run(app, host=args.host, port=args.port, access_log=False)
     except (KeyError, ValueError) as exc:
         parser.error(str(exc))
 
